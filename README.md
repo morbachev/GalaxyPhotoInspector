@@ -4,14 +4,19 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 
 ## 現在できること
 
+- Material 3の概要画面で、解析状態、選択フォルダ、画像件数・総容量、最終解析日時、Motion Photo・圧縮候補・重複候補をカード表示し、各一覧へ移動する。システムのダークモードとDynamic Colorに対応する。
 - Storage Access Frameworkの `ACTION_OPEN_DOCUMENT_TREE` で、ユーザーが明示的に選択したローカルフォルダを対象にする。
 - 選択フォルダと配下の画像だけを再帰的に発見する。
 - ファイル名、サイズ、MIMEタイプ、更新日時を取得する。
 - EXIFから解像度、Make、Model、撮影日時を取得する。
+- EXIF SoftwareとMotion Photoの判定理由を取得し、必要最小限のメタデータとして保存する。
 - 実行端末の `Build.MANUFACTURER` / `Build.MODEL` とEXIFを正規化比較し、「現在端末」「現在端末以外」「UNKNOWN」に分類する。
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
-- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT MOTION` / `UNKNOWN` に分類する。
-- Motion Photo件数、ファイル総容量、静止画部分とMotion部分の推定容量を表示する。
+- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。
+- Motion Photo、UNKNOWN、NOT_MOTIONの各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
+- 写真ごとのMotion Photo診断画面で、Document URI、MIME、サイズ、EXIF、XMP取得元、関連namespace/property、Container項目、ISOBMFF確認状況、推定offset/長さ、判定理由を要約表示する。
+- JPEGではExifInterfaceのXMPとは別の標準APP1 XMPを限定探索し、異なる情報があった場合は診断材料としてだけ表示する。これだけで本判定を上書きしない。
+- 診断テキストを明示操作でAndroidのクリップボードへコピーできる。生XMP、写真本体、画像データは含めない。
 - 類似ファイル名、同一サイズ、類似名と同一サイズの3種類を「重複候補」として表示する。
 - 解析を手動更新・キャンセルし、進捗とスキップ件数を表示する。
 - 必要最小限の解析メタデータをアプリ内部のSQLiteへ保存し、次回起動時は保存結果を表示する。
@@ -31,6 +36,8 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - ハッシュまたは画素内容による完全な重複判定。
 - クラウド上のフォルダの解析。
 - `UNKNOWN` のMotion PhotoをMotion Photoと断定すること。
+- JPEG Extended XMPの分割データ結合、HEIC/AVIF内の別XMP item/boxの汎用探索。
+- Galaxy S25 Ultra固有形式を実ファイルの診断根拠なしに推測してMOTIONと判定すること。
 
 個別ファイルのEXIF/XMPが壊れている、読み取り権限がない、形式が未対応などの場合は、そのファイルを `UNKNOWN` またはスキップとして扱い、可能な限り残りの解析を続行します。
 
@@ -77,6 +84,8 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - `ACTION_SEND` / `ACTION_SEND_MULTIPLE` を使用しない。
 - ログへ写真名、URI、実パスを出力しない。
 
+Motion Photo診断画面の「診断テキストをコピー」をユーザーが押した場合だけ、Document URIを含む要約メタデータをAndroidのクリップボードへ保存します。画面上でその旨を明示し、共有Intentやネットワーク送信は行いません。
+
 ビルド時に、マージ済みManifestの権限・exported component allow-listと、本番ソースの写真変更・共有・MediaStore全件走査・ネットワークAPI禁止を検査します。
 
 ## 大量ファイルへの対応
@@ -109,6 +118,8 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 ## 実機で確認すべき項目
 
 - Galaxy S25 Ultraの標準カメラで撮影したJPEG/HEIC Motion Photoが `MOTION` になること。
+- 既知のMotion Photoで「診断情報を見る」を開き、ExifInterface XMPの有無、JPEG APP1 XMPとの差、namespace/property、Container項目、ftyp候補、最終理由を確認すること。
+- Motion Photoが0件のままでも、UNKNOWN件数と理由分類が表示され、根拠が未確認の写真を誤ってMOTIONにしないこと。
 - Motion Photoではない写真、編集後に動画部分が失われた写真、壊れた写真が誤って `MOTION` にならないこと。
 - S25 Ultraで撮影した写真のEXIF Make/Modelが「現在の端末」と判定されること。
 - デジタルカメラ、旧スマホ、SNS・PC経由の画像が適切に「現在端末以外」または `UNKNOWN` になること。

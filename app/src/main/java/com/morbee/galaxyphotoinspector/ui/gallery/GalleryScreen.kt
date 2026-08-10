@@ -1,6 +1,9 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -8,21 +11,33 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -41,7 +56,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,12 +70,16 @@ import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
+import com.morbee.galaxyphotoinspector.domain.analysis.MotionPhotoDiagnosticAnalyzer
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisPhase
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidateGroup
 import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidates
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoDiagnostic
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoEvidence
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import java.time.Instant
 import java.time.ZoneId
@@ -65,6 +87,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -72,12 +95,19 @@ import kotlinx.coroutines.withContext
 fun GalleryRoute(
     viewModel: GalleryViewModel,
     deletionCoordinator: PhotoDeletionCoordinator,
+    motionPhotoDiagnosticAnalyzer: MotionPhotoDiagnosticAnalyzer,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
     var preparedDeletion by remember { mutableStateOf<PreparedPhotoDeletion?>(null) }
     var deletionPreparationFailed by remember { mutableStateOf(false) }
+    var diagnosticState by remember {
+        mutableStateOf<MotionPhotoDiagnosticUiState>(MotionPhotoDiagnosticUiState.Idle)
+    }
+    var diagnosticJob by remember { mutableStateOf<Job?>(null) }
+    val context = LocalContext.current
+    val diagnosticClipLabel = stringResource(R.string.motion_diagnostic_clip_label)
     val folderLauncher = rememberLauncherForActivityResult(OpenDocumentTreeGrant()) { access ->
         if (access != null) viewModel.selectFolder(access)
     }
@@ -90,6 +120,10 @@ fun GalleryRoute(
     LaunchedEffect(viewModel) {
         viewModel.onDeletionUiAttached()
         viewModel.initialize()
+    }
+    LaunchedEffect(uiState.folderAccess?.tree) {
+        diagnosticJob?.cancel()
+        diagnosticState = MotionPhotoDiagnosticUiState.Idle
     }
 
     GalleryScreen(
@@ -125,6 +159,35 @@ fun GalleryRoute(
                     }
                 }
             }
+        },
+        diagnosticState = diagnosticState,
+        onRequestMotionDiagnostic = { photo ->
+            diagnosticJob?.cancel()
+            diagnosticState = MotionPhotoDiagnosticUiState.Loading(photo)
+            diagnosticJob = coroutineScope.launch {
+                diagnosticState = try {
+                    MotionPhotoDiagnosticUiState.Ready(
+                        motionPhotoDiagnosticAnalyzer.diagnose(photo)
+                    )
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (_: Exception) {
+                    MotionPhotoDiagnosticUiState.Failed(photo)
+                }
+            }
+        },
+        onCopyMotionDiagnostic = {
+            val ready = diagnosticState as? MotionPhotoDiagnosticUiState.Ready
+                ?: return@GalleryScreen
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                as ClipboardManager
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText(
+                    diagnosticClipLabel,
+                    ready.report.toDiagnosticText(),
+                )
+            )
+            diagnosticState = ready.copy(copiedToClipboard = true)
         },
         modifier = modifier,
     )
@@ -196,6 +259,9 @@ fun GalleryScreen(
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onClearPhotoSelection: () -> Unit,
     onRequestDeletion: () -> Unit,
+    diagnosticState: MotionPhotoDiagnosticUiState,
+    onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
+    onCopyMotionDiagnostic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
@@ -224,13 +290,26 @@ fun GalleryScreen(
                 navigationIcon = {
                     if (view != GalleryView.OVERVIEW) {
                         TextButton(onClick = {
-                            view = if (view == GalleryView.DUPLICATE_DETAIL) {
-                                GalleryView.DUPLICATE_GROUPS
-                            } else {
-                                GalleryView.OVERVIEW
+                            view = when (view) {
+                                GalleryView.DUPLICATE_DETAIL -> GalleryView.DUPLICATE_GROUPS
+                                GalleryView.MOTION_DIAGNOSTIC -> GalleryView.MOTION
+                                else -> GalleryView.OVERVIEW
                             }
                         }) {
                             Text(stringResource(R.string.back))
+                        }
+                    }
+                },
+                actions = {
+                    if (view == GalleryView.OVERVIEW && uiState.folderAccess != null) {
+                        IconButton(
+                            onClick = onUpdate,
+                            enabled = !uiState.isAnalyzing && !uiState.deletionControlsLocked,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_refresh_24),
+                                contentDescription = stringResource(R.string.update_analysis),
+                            )
                         }
                     }
                 },
@@ -286,6 +365,12 @@ fun GalleryScreen(
                 },
                 onShowMore = { detailLimit += DETAIL_PAGE_SIZE },
                 onTogglePhotoSelection = onTogglePhotoSelection,
+                diagnosticState = diagnosticState,
+                onRequestMotionDiagnostic = { photo ->
+                    view = GalleryView.MOTION_DIAGNOSTIC
+                    onRequestMotionDiagnostic(photo)
+                },
+                onCopyMotionDiagnostic = onCopyMotionDiagnostic,
                 controlsEnabled = !uiState.deletionControlsLocked,
                 modifier = Modifier.weight(1f),
             )
@@ -308,6 +393,9 @@ private fun GalleryBody(
     onOpenGroup: (Int) -> Unit,
     onShowMore: () -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    diagnosticState: MotionPhotoDiagnosticUiState,
+    onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
+    onCopyMotionDiagnostic: () -> Unit,
     controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -317,15 +405,24 @@ private fun GalleryBody(
             Text(stringResource(R.string.loading_cached_analysis))
         }
 
-        uiState.folderAccess == null -> CenteredMessage(modifier) {
-            Text(
-                text = stringResource(R.string.folder_not_selected_title),
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            Text(stringResource(R.string.folder_not_selected_description))
-            uiState.error?.let { ErrorText(it) }
-            Button(onClick = onSelectFolder, enabled = controlsEnabled) {
-                Text(stringResource(R.string.select_folder))
+        uiState.folderAccess == null -> LazyColumn(
+            modifier = modifier,
+            contentPadding = PaddingValues(24.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            item {
+                EmptyStateCard(
+                    icon = R.drawable.ic_folder_24,
+                    title = stringResource(R.string.folder_not_selected_title),
+                    description = stringResource(R.string.folder_not_selected_description),
+                ) {
+                    uiState.error?.let { ErrorText(it) }
+                    Button(onClick = onSelectFolder, enabled = controlsEnabled) {
+                        Icon(painterResource(R.drawable.ic_folder_24), contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.select_folder))
+                    }
+                }
             }
         }
 
@@ -353,6 +450,12 @@ private fun GalleryBody(
             selectionEnabled = uiState.canSelectForDeletion,
             filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
+            onRequestDiagnostic = onRequestMotionDiagnostic,
+            modifier = modifier,
+        )
+        view == GalleryView.MOTION_DIAGNOSTIC -> MotionPhotoDiagnosticScreen(
+            state = diagnosticState,
+            onCopy = onCopyMotionDiagnostic,
             modifier = modifier,
         )
         view == GalleryView.COMPRESSION -> CompressionCandidateScreen(
@@ -396,12 +499,15 @@ private fun OverviewScreen(
     val snapshot = uiState.snapshot
     LazyColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item {
+            CurrentAnalysisStateCard(uiState)
+        }
         item {
             SelectedFolderCard(
                 folderName = snapshot?.inspection?.folderName ?: uiState.folderAccess?.displayName,
-                canWrite = uiState.folderAccess?.canWrite == true,
                 onSelectFolder = onSelectFolder,
                 onUpdate = onUpdate,
                 controlsEnabled = controlsEnabled,
@@ -414,39 +520,70 @@ private fun OverviewScreen(
         }
         if (snapshot == null) {
             item {
-                StatusCard {
-                    Text(stringResource(R.string.no_analysis_cache))
+                EmptyStateCard(
+                    icon = R.drawable.ic_photo_library_24,
+                    title = stringResource(R.string.no_analysis_title),
+                    description = stringResource(R.string.no_analysis_cache),
+                ) {
                     if (!uiState.isAnalyzing) {
-                        Button(onClick = onUpdate, enabled = controlsEnabled) {
+                        FilledTonalButton(onClick = onUpdate, enabled = controlsEnabled) {
+                            Icon(
+                                painterResource(R.drawable.ic_refresh_24),
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.start_analysis))
                         }
                     }
                 }
             }
         } else {
-            item { AnalysisSummaryCard(snapshot) }
-            item { MotionSummaryCard(snapshot, onOpenMotion) }
-            item { CompressionSummaryCard(snapshot, onOpenCompression) }
             item {
-                DuplicateSummaryCard(
-                    category = DuplicateCategory.FILENAME,
-                    count = snapshot.duplicates.filenameCandidates.size,
-                    onOpen = onOpenDuplicate,
+                SectionHeader(
+                    title = stringResource(R.string.overview_section_title),
+                    supporting = stringResource(
+                        R.string.analyzed_at,
+                        formatTimestamp(snapshot.inspection.analyzedAtMillis),
+                    ),
                 )
             }
             item {
-                DuplicateSummaryCard(
-                    category = DuplicateCategory.SIZE,
-                    count = snapshot.duplicates.exactSizeCandidates.size,
-                    onOpen = onOpenDuplicate,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MetricTile(
+                        icon = R.drawable.ic_photo_library_24,
+                        label = stringResource(R.string.photos_label),
+                        value = "%,d".format(Locale.JAPAN, snapshot.inspection.photos.size),
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricTile(
+                        icon = R.drawable.ic_storage_24,
+                        label = stringResource(R.string.total_capacity_label),
+                        value = formatFileSize(snapshot.totalFileBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             item {
-                DuplicateSummaryCard(
-                    category = DuplicateCategory.HIGH_CONFIDENCE,
-                    count = snapshot.duplicates.highConfidenceCandidates.size,
-                    onOpen = onOpenDuplicate,
-                )
+                MotionOverviewCard(snapshot, onOpenMotion)
+            }
+            item {
+                CompressionOverviewCard(snapshot, onOpenCompression)
+            }
+            item {
+                DuplicateOverviewCard(snapshot, onOpenDuplicate)
+            }
+            if (snapshot.inspection.skipped.total > 0) {
+                item {
+                    SafetyNotice(
+                        stringResource(
+                            R.string.skipped_count,
+                            snapshot.inspection.skipped.total,
+                        )
+                    )
+                }
             }
             item {
                 Text(
@@ -461,55 +598,333 @@ private fun OverviewScreen(
 }
 
 @Composable
+private fun CurrentAnalysisStateCard(uiState: GalleryUiState) {
+    val (label, supporting, containerColor) = when {
+        uiState.deletionControlsLocked -> Triple(
+            stringResource(R.string.state_deletion),
+            stringResource(R.string.state_deletion_supporting),
+            MaterialTheme.colorScheme.errorContainer,
+        )
+        uiState.isAnalyzing -> Triple(
+            stringResource(R.string.state_analyzing),
+            uiState.progress?.phase?.displayName() ?: stringResource(R.string.analysis_in_progress),
+            MaterialTheme.colorScheme.tertiaryContainer,
+        )
+        uiState.analysisResultOrigin == AnalysisResultOrigin.CACHE_ONLY -> Triple(
+            stringResource(R.string.state_cache),
+            stringResource(R.string.state_cache_supporting),
+            MaterialTheme.colorScheme.secondaryContainer,
+        )
+        uiState.analysisResultOrigin == AnalysisResultOrigin.CURRENTLY_SCANNED -> Triple(
+            stringResource(R.string.state_current),
+            stringResource(R.string.state_current_supporting),
+            MaterialTheme.colorScheme.primaryContainer,
+        )
+        else -> Triple(
+            stringResource(R.string.state_waiting),
+            stringResource(R.string.state_waiting_supporting),
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+        )
+    }
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_status_24),
+                    contentDescription = null,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    supporting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, supporting: String? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        supporting?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    icon: Int,
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MotionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) {
+    FeatureOverviewCard(
+        icon = R.drawable.ic_motion_photo_24,
+        title = stringResource(R.string.motion_photo_title),
+        primaryValue = stringResource(R.string.item_count, snapshot.motionSummary.count),
+        lines = listOf(
+            stringResource(R.string.motion_unknown_count, snapshot.motionSummary.unknownCount),
+            stringResource(R.string.motion_not_motion_count, snapshot.motionSummary.notMotionCount),
+            stringResource(
+                R.string.motion_estimated_video_capacity,
+                formatFileSize(snapshot.motionSummary.estimatedMotionBytes),
+            ),
+        ),
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
+        onClick = onOpen,
+    )
+}
+
+@Composable
+private fun CompressionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) {
+    FeatureOverviewCard(
+        icon = R.drawable.ic_compress_24,
+        title = stringResource(R.string.compression_candidate_title),
+        primaryValue = stringResource(R.string.item_count, snapshot.defaultCompressionCandidateCount),
+        lines = listOf(
+            stringResource(
+                R.string.candidate_capacity,
+                formatFileSize(snapshot.defaultCompressionCandidateBytes),
+            ),
+            stringResource(R.string.compression_candidate_warning),
+        ),
+        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        onClick = onOpen,
+    )
+}
+
+@Composable
+private fun DuplicateOverviewCard(
+    snapshot: AnalysisSnapshot,
+    onOpen: (DuplicateCategory) -> Unit,
+) {
+    val filename = snapshot.duplicates.filenameCandidates.size
+    val size = snapshot.duplicates.exactSizeCandidates.size
+    val highConfidence = snapshot.duplicates.highConfidenceCandidates.size
+    FeatureOverviewCard(
+        icon = R.drawable.ic_content_copy_24,
+        title = stringResource(R.string.duplicate_overview_title),
+        primaryValue = stringResource(R.string.group_count, filename + size + highConfidence),
+        lines = listOf(
+            stringResource(R.string.duplicate_filename_count, filename),
+            stringResource(R.string.duplicate_size_count, size),
+            stringResource(R.string.duplicate_high_confidence_count, highConfidence),
+        ),
+        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        onClick = { onOpen(DuplicateCategory.HIGH_CONFIDENCE) },
+    )
+}
+
+@Composable
+private fun FeatureOverviewCard(
+    icon: Int,
+    title: String,
+    primaryValue: String,
+    lines: List<String>,
+    containerColor: Color,
+    onClick: () -> Unit,
+) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Surface(shape = CircleShape, color = containerColor) {
+                Icon(
+                    painter = painterResource(icon),
+                    contentDescription = null,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    primaryValue,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                lines.forEach { line ->
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text("›", style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+@Composable
+private fun EmptyStateCard(
+    icon: Int,
+    title: String,
+    description: String,
+    action: @Composable () -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            action()
+        }
+    }
+}
+
+@Composable
 private fun MotionPhotoScreen(
     snapshot: AnalysisSnapshot,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onRequestDiagnostic: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var motionOnly by rememberSaveable { mutableStateOf(true) }
+    var filter by rememberSaveable { mutableStateOf(MotionStatusFilter.ALL) }
     val photos by produceState(
         initialValue = emptyList(),
         key1 = snapshot,
-        key2 = motionOnly,
+        key2 = filter,
     ) {
         value = withContext(Dispatchers.Default) {
-            if (motionOnly) {
-                snapshot.inspection.photos.filter {
-                    it.motionPhotoStatus == MotionPhotoStatus.MOTION
-                }
-            } else {
-                snapshot.inspection.photos
+            val requiredStatus = filter.status
+            if (requiredStatus == null) snapshot.inspection.photos else {
+                snapshot.inspection.photos.filter { it.motionPhotoStatus == requiredStatus }
             }
         }
     }
-    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         item {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    stringResource(
-                        R.string.motion_summary_line,
-                        snapshot.motionSummary.count,
-                        formatFileSize(snapshot.motionSummary.totalFileBytes),
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
+                SectionHeader(
+                    title = stringResource(R.string.motion_photo_title),
+                    supporting = stringResource(R.string.motion_diagnostic_list_description),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MotionCountTile(
+                        label = stringResource(R.string.motion_status_motion),
+                        count = snapshot.motionSummary.count,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MotionCountTile(
+                        label = stringResource(R.string.unknown),
+                        count = snapshot.motionSummary.unknownCount,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MotionCountTile(
+                        label = stringResource(R.string.motion_status_not_motion),
+                        count = snapshot.motionSummary.notMotionCount,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
                     stringResource(
                         R.string.motion_part_summary,
                         formatFileSize(snapshot.motionSummary.estimatedMotionBytes),
-                    )
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-                FilterChip(
-                    selected = motionOnly,
-                    onClick = { motionOnly = !motionOnly },
-                    enabled = filtersEnabled,
-                    label = { Text(stringResource(R.string.motion_only_filter)) },
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(MotionStatusFilter.entries) { choice ->
+                        FilterChip(
+                            selected = filter == choice,
+                            onClick = { filter = choice },
+                            enabled = filtersEnabled,
+                            label = { Text(choice.displayName()) },
+                        )
+                    }
+                }
+                Text(
+                    stringResource(R.string.displayed_photo_count, photos.size),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -522,10 +937,293 @@ private fun MotionPhotoScreen(
                     selected = photo.documentId in selectedPhotoIds,
                     selectionEnabled = selectionEnabled,
                     onTogglePhotoSelection = onTogglePhotoSelection,
+                    onRequestDiagnostic = onRequestDiagnostic,
                 )
             }
         }
     }
+}
+
+@Composable
+private fun MotionCountTile(
+    label: String,
+    count: Int,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = color) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text("%,d".format(Locale.JAPAN, count), fontWeight = FontWeight.Bold)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MotionPhotoDiagnosticScreen(
+    state: MotionPhotoDiagnosticUiState,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (state) {
+        MotionPhotoDiagnosticUiState.Idle -> CenteredMessage(modifier) {
+            Text(stringResource(R.string.motion_diagnostic_not_selected))
+        }
+
+        is MotionPhotoDiagnosticUiState.Loading -> CenteredMessage(modifier) {
+            CircularProgressIndicator()
+            Text(stringResource(R.string.motion_diagnostic_loading))
+            Text(
+                state.photo.displayName,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        is MotionPhotoDiagnosticUiState.Failed -> CenteredMessage(modifier) {
+            Icon(
+                painterResource(R.drawable.ic_diagnostics_24),
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                stringResource(R.string.motion_diagnostic_failed),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(state.photo.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+
+        is MotionPhotoDiagnosticUiState.Ready -> MotionPhotoDiagnosticReport(
+            report = state.report,
+            copiedToClipboard = state.copiedToClipboard,
+            onCopy = onCopy,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun MotionPhotoDiagnosticReport(
+    report: MotionPhotoDiagnostic,
+    copiedToClipboard: Boolean,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val evidence = report.currentEvidence
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                color = diagnosticStatusColor(report.currentStatus),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(report.currentStatus.displayName(), style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        report.currentReason.displayName(),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        stringResource(R.string.motion_diagnostic_result_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+        item {
+            DiagnosticSection(stringResource(R.string.motion_diagnostic_basic_section)) {
+                DiagnosticLine(stringResource(R.string.file_name), report.displayName)
+                DiagnosticLine(stringResource(R.string.document_uri), report.documentUri)
+                DiagnosticLine(stringResource(R.string.mime_type), report.mimeType)
+                DiagnosticLine(stringResource(R.string.file_size), formatFileSize(report.fileSizeBytes))
+                DiagnosticLine(stringResource(R.string.exif_make), report.exifMake.orUnknown())
+                DiagnosticLine(stringResource(R.string.exif_model), report.exifModel.orUnknown())
+                DiagnosticLine(stringResource(R.string.exif_software), report.exifSoftware.orUnknown())
+            }
+        }
+        item {
+            DiagnosticSection(stringResource(R.string.motion_diagnostic_xmp_section)) {
+                DiagnosticLine(
+                    stringResource(R.string.xmp_presence),
+                    yesNo(evidence.xmpPresent),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.xmp_size),
+                    evidence.xmpSizeBytes?.let { "$it bytes" }.orUnknown(),
+                )
+                DiagnosticCollection(
+                    stringResource(R.string.xmp_sources),
+                    report.xmpSources.map { source ->
+                        "${source.source} / ${source.sizeBytes} bytes / " +
+                            if (source.selectedForCurrentDetection) {
+                                stringResource(R.string.used_for_current_detection)
+                            } else {
+                                stringResource(R.string.diagnostic_only)
+                            }
+                    },
+                )
+                DiagnosticCollection(stringResource(R.string.xmp_namespaces), evidence.namespaces)
+                DiagnosticCollection(
+                    stringResource(R.string.motion_properties),
+                    evidence.relevantProperties,
+                )
+                DiagnosticLine("MotionPhoto", evidence.motionPhotoValue.orUnknown())
+                DiagnosticLine("MotionPhotoVersion", evidence.motionPhotoVersion.orUnknown())
+                DiagnosticCollection(
+                    stringResource(R.string.legacy_metadata),
+                    evidence.legacyProperties,
+                )
+            }
+        }
+        item {
+            DiagnosticSection(stringResource(R.string.motion_diagnostic_container_section)) {
+                DiagnosticLine(
+                    stringResource(R.string.primary_format),
+                    evidence.primaryFormat.name,
+                )
+                if (evidence.containerItems.isEmpty()) {
+                    DiagnosticLine(stringResource(R.string.container_items), stringResource(R.string.none))
+                } else {
+                    evidence.containerItems.forEachIndexed { index, item ->
+                        DiagnosticLine(
+                            "Item ${index + 1}",
+                            "${item.semantic} / ${item.mime} / Length=" +
+                                "${item.lengthBytes ?: "-"} / Padding=${item.paddingBytes ?: "-"}",
+                        )
+                    }
+                }
+                DiagnosticLine(
+                    stringResource(R.string.primary_structure),
+                    triState(evidence.primaryStructureConfirmed),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.mpvd_box),
+                    triState(evidence.motionPhotoVideoDataBoxConfirmed),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.video_isobmff),
+                    triState(evidence.videoIsobmffConfirmed),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.estimated_video_offset),
+                    evidence.estimatedVideoStartOffset?.toString().orUnknown(),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.estimated_video_length),
+                    formatFileSize(evidence.estimatedVideoLengthBytes),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.tail_scan),
+                    stringResource(
+                        R.string.tail_scan_value,
+                        formatFileSize(report.boundedTailScanBytes),
+                        report.tailIsobmffOffset?.toString() ?: stringResource(R.string.not_detected),
+                    ),
+                )
+            }
+        }
+        if (report.alternateJpegApp1Status != null) {
+            item {
+                DiagnosticSection(stringResource(R.string.motion_diagnostic_alternate_section)) {
+                    DiagnosticLine(
+                        stringResource(R.string.motion_status),
+                        report.alternateJpegApp1Status.displayName(),
+                    )
+                    DiagnosticLine(
+                        stringResource(R.string.detection_reason),
+                        report.alternateJpegApp1Reason?.displayName().orUnknown(),
+                    )
+                    Text(
+                        stringResource(R.string.alternate_diagnostic_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (report.notes.isNotEmpty()) {
+            item {
+                DiagnosticSection(stringResource(R.string.motion_diagnostic_notes_section)) {
+                    report.notes.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+        item {
+            FilledTonalButton(onClick = onCopy, modifier = Modifier.fillMaxWidth()) {
+                Icon(painterResource(R.drawable.ic_content_copy_24), contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.copy_diagnostic))
+            }
+            Text(
+                stringResource(R.string.clipboard_privacy_notice),
+                modifier = Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (copiedToClipboard) {
+                Text(
+                    stringResource(R.string.copied_to_clipboard),
+                    modifier = Modifier.padding(top = 8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            HorizontalDivider()
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticLine(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun DiagnosticCollection(label: String, values: List<String>) {
+    DiagnosticLine(label, values.ifEmpty { listOf(stringResource(R.string.none)) }.joinToString("\n"))
+}
+
+@Composable
+private fun diagnosticStatusColor(status: MotionPhotoStatus): Color = when (status) {
+    MotionPhotoStatus.MOTION -> MaterialTheme.colorScheme.primaryContainer
+    MotionPhotoStatus.NOT_MOTION -> MaterialTheme.colorScheme.surfaceContainerHigh
+    MotionPhotoStatus.UNKNOWN -> MaterialTheme.colorScheme.tertiaryContainer
 }
 
 @Composable
@@ -821,36 +1519,49 @@ private fun AnalysisProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.tertiaryContainer,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            CircularProgressIndicator()
-            Column(modifier = Modifier.weight(1f)) {
-                Text(progress?.phase?.displayName() ?: stringResource(R.string.analysis_in_progress))
-                if (progress != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (progress.total == null) {
-                            stringResource(
-                                R.string.discovery_progress,
-                                progress.completed,
-                                progress.discoveredPhotos,
-                                progress.skipped,
-                            )
-                        } else {
-                            stringResource(
-                                R.string.analysis_progress_count,
-                                progress.completed,
-                                progress.total,
-                                progress.skipped,
-                            )
-                        },
-                        style = MaterialTheme.typography.bodySmall,
+                        progress?.phase?.displayName()
+                            ?: stringResource(R.string.analysis_in_progress),
+                        fontWeight = FontWeight.Bold,
                     )
+                    if (progress != null) {
+                        Text(
+                            if (progress.total == null) {
+                                stringResource(
+                                    R.string.discovery_progress,
+                                    progress.completed,
+                                    progress.discoveredPhotos,
+                                    progress.skipped,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.analysis_progress_count,
+                                    progress.completed,
+                                    progress.total,
+                                    progress.skipped,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             }
-            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+            val total = progress?.total
+            if (total != null && total > 0) {
+                LinearProgressIndicator(
+                    progress = { (progress.completed.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -858,105 +1569,49 @@ private fun AnalysisProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit
 @Composable
 private fun SelectedFolderCard(
     folderName: String?,
-    canWrite: Boolean,
     onSelectFolder: () -> Unit,
     onUpdate: () -> Unit,
     controlsEnabled: Boolean,
     updateEnabled: Boolean,
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Text(
-                text = stringResource(
-                    R.string.current_folder,
-                    folderName ?: stringResource(R.string.selected_folder_placeholder),
-                ),
-                style = MaterialTheme.typography.titleMedium,
+            Icon(
+                painterResource(R.drawable.ic_folder_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
             )
-            Text(stringResource(R.string.selected_tree_scope))
-            Text(
-                if (canWrite) {
-                    stringResource(R.string.write_grant_available)
-                } else {
-                    stringResource(R.string.write_grant_unavailable)
-                },
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Row(
-                modifier = Modifier.align(Alignment.End),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(onClick = onSelectFolder, enabled = controlsEnabled) {
-                    Text(stringResource(R.string.change_folder))
-                }
-                Button(onClick = onUpdate, enabled = updateEnabled) {
-                    Text(stringResource(R.string.update_analysis))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.selected_folder_label), style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = folderName ?: stringResource(R.string.selected_folder_placeholder),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(R.string.selected_tree_scope),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onSelectFolder, enabled = controlsEnabled) {
+                        Text(stringResource(R.string.change_folder))
+                    }
+                    FilledTonalButton(onClick = onUpdate, enabled = updateEnabled) {
+                        Text(stringResource(R.string.update_analysis))
+                    }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun AnalysisSummaryCard(snapshot: AnalysisSnapshot) = StatusCard {
-    Text(
-        stringResource(R.string.analysis_result_title),
-        style = MaterialTheme.typography.titleLarge,
-    )
-    Text(stringResource(R.string.metadata_photo_count, snapshot.inspection.photos.size))
-    Text(stringResource(R.string.analyzed_at, formatTimestamp(snapshot.inspection.analyzedAtMillis)))
-    Text(stringResource(R.string.skipped_count, snapshot.inspection.skipped.total))
-}
-
-@Composable
-private fun MotionSummaryCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) = StatusCard {
-    Text(stringResource(R.string.motion_photo_title), style = MaterialTheme.typography.titleLarge)
-    Text(stringResource(R.string.motion_photo_count, snapshot.motionSummary.count))
-    Text(stringResource(R.string.total_file_size, formatFileSize(snapshot.motionSummary.totalFileBytes)))
-    Text(
-        stringResource(
-            R.string.estimated_motion_size,
-            formatFileSize(snapshot.motionSummary.estimatedMotionBytes),
-        )
-    )
-    TextButton(onClick = onOpen) { Text(stringResource(R.string.open_list)) }
-}
-
-@Composable
-private fun CompressionSummaryCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) = StatusCard {
-    Text(
-        stringResource(R.string.compression_candidate_title),
-        style = MaterialTheme.typography.titleLarge,
-    )
-    Text(
-        stringResource(
-            R.string.default_compression_candidate_count,
-            snapshot.defaultCompressionCandidateCount,
-        )
-    )
-    Text(stringResource(R.string.compression_candidate_warning))
-    TextButton(onClick = onOpen) { Text(stringResource(R.string.open_list)) }
-}
-
-@Composable
-private fun DuplicateSummaryCard(
-    category: DuplicateCategory,
-    count: Int,
-    onOpen: (DuplicateCategory) -> Unit,
-) = StatusCard {
-    Text(category.displayName(), style = MaterialTheme.typography.titleLarge)
-    Text(stringResource(R.string.candidate_group_count, count))
-    Text(stringResource(R.string.duplicate_not_definitive))
-    TextButton(onClick = { onOpen(category) }) { Text(stringResource(R.string.open_group_list)) }
 }
 
 @Composable
@@ -965,14 +1620,21 @@ private fun MotionPhotoCard(
     selected: Boolean,
     selectionEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onRequestDiagnostic: (PhotoMetadata) -> Unit,
 ) = StatusCard {
     PhotoSelectionControl(photo, selected, selectionEnabled, onTogglePhotoSelection)
     Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
     Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
     MetadataLine(stringResource(R.string.motion_status), photo.motionPhotoStatus.displayName())
+    MetadataLine(stringResource(R.string.detection_reason), photo.motionPhotoReason.displayName())
     MetadataLine(stringResource(R.string.total_size), formatFileSize(photo.sizeBytes))
     MetadataLine(stringResource(R.string.still_part), formatFileSize(photo.estimatedStillBytes))
     MetadataLine(stringResource(R.string.motion_part), formatFileSize(photo.estimatedMotionBytes))
+    FilledTonalButton(onClick = { onRequestDiagnostic(photo) }) {
+        Icon(painterResource(R.drawable.ic_diagnostics_24), contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.open_motion_diagnostic))
+    }
 }
 
 @Composable
@@ -1074,6 +1736,7 @@ private fun CenteredMessage(
 private fun titleFor(view: GalleryView, category: DuplicateCategory): String = when (view) {
     GalleryView.OVERVIEW -> stringResource(R.string.inspector_title)
     GalleryView.MOTION -> stringResource(R.string.motion_photo_title)
+    GalleryView.MOTION_DIAGNOSTIC -> stringResource(R.string.motion_diagnostic_title)
     GalleryView.COMPRESSION -> stringResource(R.string.compression_candidate_title)
     GalleryView.DUPLICATE_GROUPS -> category.displayName()
     GalleryView.DUPLICATE_DETAIL -> stringResource(R.string.duplicate_group_detail)
@@ -1092,6 +1755,58 @@ private fun MotionPhotoStatus.displayName(): String = when (this) {
     MotionPhotoStatus.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
     MotionPhotoStatus.UNKNOWN -> stringResource(R.string.unknown)
 }
+
+@Composable
+private fun MotionPhotoReason.displayName(): String = when (this) {
+    MotionPhotoReason.CONFIRMED_FORMAT_1 -> stringResource(R.string.reason_confirmed_format_1)
+    MotionPhotoReason.XMP_NOT_FOUND -> stringResource(R.string.reason_xmp_not_found)
+    MotionPhotoReason.XMP_INVALID_SIZE -> stringResource(R.string.reason_xmp_invalid_size)
+    MotionPhotoReason.XMP_PARSE_ERROR -> stringResource(R.string.reason_xmp_parse_error)
+    MotionPhotoReason.MOTION_METADATA_NOT_PRESENT ->
+        stringResource(R.string.reason_motion_metadata_not_present)
+    MotionPhotoReason.MOTION_DISABLED -> stringResource(R.string.reason_motion_disabled)
+    MotionPhotoReason.MOTION_PROPERTY_INVALID ->
+        stringResource(R.string.reason_motion_property_invalid)
+    MotionPhotoReason.VERSION_MISSING_OR_UNSUPPORTED ->
+        stringResource(R.string.reason_version_unsupported)
+    MotionPhotoReason.LEGACY_METADATA_ONLY -> stringResource(R.string.reason_legacy_only)
+    MotionPhotoReason.CONTAINER_INVALID -> stringResource(R.string.reason_container_invalid)
+    MotionPhotoReason.MIME_MISMATCH -> stringResource(R.string.reason_mime_mismatch)
+    MotionPhotoReason.FILE_SIZE_UNAVAILABLE -> stringResource(R.string.reason_file_size_unavailable)
+    MotionPhotoReason.VIDEO_LENGTH_INVALID -> stringResource(R.string.reason_video_length_invalid)
+    MotionPhotoReason.PRIMARY_STRUCTURE_UNCONFIRMED ->
+        stringResource(R.string.reason_primary_structure_unconfirmed)
+    MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED ->
+        stringResource(R.string.reason_video_unconfirmed)
+    MotionPhotoReason.UNSUPPORTED_FORMAT -> stringResource(R.string.reason_unsupported_format)
+    MotionPhotoReason.READ_ERROR -> stringResource(R.string.reason_read_error)
+    MotionPhotoReason.NOT_ANALYZED -> stringResource(R.string.reason_not_analyzed)
+}
+
+@Composable
+private fun MotionStatusFilter.displayName(): String = when (this) {
+    MotionStatusFilter.ALL -> stringResource(R.string.filter_all)
+    MotionStatusFilter.MOTION -> stringResource(R.string.motion_status_motion)
+    MotionStatusFilter.UNKNOWN -> stringResource(R.string.unknown)
+    MotionStatusFilter.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
+}
+
+@Composable
+private fun yesNo(value: Boolean): String = if (value) {
+    stringResource(R.string.yes)
+} else {
+    stringResource(R.string.no)
+}
+
+@Composable
+private fun triState(value: Boolean?): String = when (value) {
+    true -> stringResource(R.string.confirmed)
+    false -> stringResource(R.string.not_confirmed)
+    null -> stringResource(R.string.unknown)
+}
+
+@Composable
+private fun String?.orUnknown(): String = this ?: stringResource(R.string.unknown)
 
 @Composable
 private fun DeviceOrigin.displayName(): String = when (this) {
@@ -1144,9 +1859,17 @@ private fun DuplicateCandidates.groups(category: DuplicateCategory) = when (cate
 private enum class GalleryView {
     OVERVIEW,
     MOTION,
+    MOTION_DIAGNOSTIC,
     COMPRESSION,
     DUPLICATE_GROUPS,
     DUPLICATE_DETAIL,
+}
+
+private enum class MotionStatusFilter(val status: MotionPhotoStatus?) {
+    ALL(null),
+    MOTION(MotionPhotoStatus.MOTION),
+    UNKNOWN(MotionPhotoStatus.UNKNOWN),
+    NOT_MOTION(MotionPhotoStatus.NOT_MOTION),
 }
 
 private enum class DuplicateCategory {

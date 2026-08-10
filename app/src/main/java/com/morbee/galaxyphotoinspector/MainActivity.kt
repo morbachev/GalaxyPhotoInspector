@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import com.morbee.galaxyphotoinspector.data.cache.SQLiteAnalysisCache
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
+import com.morbee.galaxyphotoinspector.data.metadata.AndroidMotionPhotoDiagnosticAnalyzer
 import com.morbee.galaxyphotoinspector.data.saf.SafFolderSelectionStore
 import com.morbee.galaxyphotoinspector.data.saf.SafPhotoTreeRepository
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
@@ -20,6 +21,9 @@ import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
 class MainActivity : ComponentActivity() {
     private val photoDeletionCoordinator by lazy {
         PhotoDeletionCoordinator(applicationContext)
+    }
+    private val motionPhotoDiagnosticAnalyzer by lazy {
+        AndroidMotionPhotoDiagnosticAnalyzer(contentResolver)
     }
 
     private val galleryViewModel: GalleryViewModel by viewModels {
@@ -46,6 +50,7 @@ class MainActivity : ComponentActivity() {
                 GalleryRoute(
                     viewModel = galleryViewModel,
                     deletionCoordinator = photoDeletionCoordinator,
+                    motionPhotoDiagnosticAnalyzer = motionPhotoDiagnosticAnalyzer,
                 )
             }
         }

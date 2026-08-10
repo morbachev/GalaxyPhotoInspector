@@ -3,6 +3,7 @@ package com.morbee.galaxyphotoinspector.data.metadata
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import android.system.Os
 import androidx.exifinterface.media.ExifInterface
 import com.morbee.galaxyphotoinspector.domain.analysis.MotionPhotoDiagnosticAnalyzer
@@ -31,8 +32,10 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                 if (cause is CancellationException) cancellationSignal.cancel()
             }
             try {
+                val uri = Uri.parse(photo.documentUri)
+                val currentDocument = readCurrentDocumentInfo(uri, cancellationSignal)
                 val descriptor = contentResolver.openFileDescriptor(
-                    Uri.parse(photo.documentUri),
+                    uri,
                     "r",
                     cancellationSignal,
                 ) ?: throw IOException("The selected document could not be opened for diagnosis.")
@@ -41,18 +44,22 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     val actualSize = runCatching { Os.fstat(fileDescriptor).st_size }
                         .getOrNull()
                         ?.takeIf { it > 0L }
+                        ?: currentDocument.sizeBytes
                         ?: photo.sizeBytes
+                    val actualMimeType = currentDocument.mimeType
+                        ?: contentResolver.getType(uri)
+                        ?: photo.mimeType
                     val exif = ExifInterface(fileDescriptor)
                     val exifXmp = exif.getAttributeBytes(ExifInterface.TAG_XMP)
                     val currentResult = MotionPhotoDetector.detect(
                         xmp = exifXmp,
-                        fileMimeType = photo.mimeType,
+                        fileMimeType = actualMimeType,
                         fileSizeBytes = actualSize,
                         readAt = { offset, count -> readAt(fileDescriptor, offset, count) },
                     )
                     currentCoroutineContext().ensureActive()
 
-                    val jpegXmp = if (photo.mimeType.equals("image/jpeg", ignoreCase = true)) {
+                    val jpegXmp = if (actualMimeType.equals("image/jpeg", ignoreCase = true)) {
                         readStandardJpegXmp(fileDescriptor, actualSize)
                     } else {
                         JpegXmpInspection()
@@ -62,7 +69,7 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     val alternateResult = app1Xmp?.let { bytes ->
                         MotionPhotoDetector.detect(
                             xmp = bytes,
-                            fileMimeType = photo.mimeType,
+                            fileMimeType = actualMimeType,
                             fileSizeBytes = actualSize,
                             readAt = { offset, count -> readAt(fileDescriptor, offset, count) },
                         )
@@ -72,8 +79,8 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
 
                     MotionPhotoDiagnostic(
                         documentUri = photo.documentUri,
-                        displayName = photo.displayName,
-                        mimeType = photo.mimeType,
+                        displayName = currentDocument.displayName ?: photo.displayName,
+                        mimeType = actualMimeType,
                         fileSizeBytes = actualSize,
                         exifMake = exif.attribute(ExifInterface.TAG_MAKE),
                         exifModel = exif.attribute(ExifInterface.TAG_MODEL),
@@ -114,13 +121,23 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                             if (jpegXmp.extendedXmpMarkerFound) {
                                 add("JPEG Extended XMP markerを検出しましたが、結合解析は未対応です。")
                             }
-                            if (photo.mimeType.equals("image/heic", true) ||
-                                photo.mimeType.equals("image/avif", true)
+                            if (actualMimeType.equals("image/heic", true) ||
+                                actualMimeType.equals("image/avif", true)
                             ) {
                                 add("HEIC/AVIF内の別XMP item/box探索は未対応です。")
                             }
                             if (tailScan.ftypOffset != null) {
                                 add("末尾側の限定走査で構造上妥当なftyp box候補を検出しました。判定根拠には単独使用していません。")
+                            }
+                            if (currentDocument.displayName != null &&
+                                currentDocument.displayName != photo.displayName
+                            ) {
+                                add("解析時から表示名が変わっています。現在のProvider情報を表示しています。")
+                            }
+                            if (currentDocument.mimeType != null &&
+                                currentDocument.mimeType != photo.mimeType
+                            ) {
+                                add("解析時からMIMEタイプが変わっています。現在のProvider情報で診断しました。")
                             }
                         },
                     )
@@ -129,6 +146,54 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                 cancellationHandle?.dispose()
             }
         }
+
+    private fun readCurrentDocumentInfo(
+        uri: Uri,
+        cancellationSignal: CancellationSignal,
+    ): CurrentDocumentInfo = try {
+        contentResolver.query(
+            uri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+            ),
+            null,
+            null,
+            null,
+            cancellationSignal,
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use CurrentDocumentInfo()
+            CurrentDocumentInfo(
+                displayName = cursor.optionalString(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                ),
+                mimeType = cursor.optionalString(DocumentsContract.Document.COLUMN_MIME_TYPE),
+                sizeBytes = cursor.optionalLong(DocumentsContract.Document.COLUMN_SIZE),
+            )
+        } ?: CurrentDocumentInfo()
+    } catch (_: Exception) {
+        if (cancellationSignal.isCanceled) {
+            throw CancellationException("Motion Photo diagnosis was cancelled.")
+        }
+        CurrentDocumentInfo()
+    }
+}
+
+private data class CurrentDocumentInfo(
+    val displayName: String? = null,
+    val mimeType: String? = null,
+    val sizeBytes: Long? = null,
+)
+
+private fun android.database.Cursor.optionalString(columnName: String): String? {
+    val index = getColumnIndex(columnName)
+    return if (index < 0 || isNull(index)) null else getString(index)
+}
+
+private fun android.database.Cursor.optionalLong(columnName: String): Long? {
+    val index = getColumnIndex(columnName)
+    return if (index < 0 || isNull(index)) null else getLong(index)
 }
 
 private data class JpegXmpInspection(
