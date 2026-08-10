@@ -362,8 +362,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)

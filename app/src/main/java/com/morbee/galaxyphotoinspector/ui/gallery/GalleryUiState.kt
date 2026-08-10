@@ -16,7 +16,30 @@ data class GalleryUiState(
     val selectedPhotoIds: Set<String> = emptySet(),
     val selectionLimitReached: Boolean = false,
     val deletionOutcome: DeletionOutcome? = null,
-)
+    val analysisResultOrigin: AnalysisResultOrigin? = null,
+    val deletionPhase: DeletionPhase = DeletionPhase.IDLE,
+) {
+    val deletionControlsLocked: Boolean
+        get() = deletionPhase != DeletionPhase.IDLE
+
+    val canSelectForDeletion: Boolean
+        get() = analysisResultOrigin == AnalysisResultOrigin.CURRENTLY_SCANNED &&
+            !isAnalyzing &&
+            !deletionControlsLocked
+}
+
+enum class AnalysisResultOrigin {
+    CACHE_ONLY,
+    CURRENTLY_SCANNED,
+}
+
+enum class DeletionPhase {
+    IDLE,
+    PREPARING,
+    AWAITING_APP_CONFIRMATION,
+    FINAL_VALIDATION,
+    AWAITING_OS_RESULT,
+}
 
 enum class GalleryError {
     ACCESS_LOST,
@@ -29,4 +52,5 @@ enum class DeletionOutcome {
     COMPLETED,
     CANCELLED,
     FAILED,
+    STALE_REANALYSIS_REQUIRED,
 }

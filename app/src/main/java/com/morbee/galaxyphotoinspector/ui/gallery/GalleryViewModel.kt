@@ -3,14 +3,19 @@ package com.morbee.galaxyphotoinspector.ui.gallery
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionRequestAuthorization
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
+import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
+import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
+import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.deletion.toDeletionSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.selection.FolderSelectionStore
 import com.morbee.galaxyphotoinspector.domain.selection.LocalFolderRequiredException
-import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +35,10 @@ class GalleryViewModel(
     private var initialized = false
     private var analysisJob: Job? = null
     private var requestGeneration = 0L
+    private var selectionGeneration = 0L
+    private var deletionTokenSequence = 0L
+    private var activeDeletion: ActiveDeletion? = null
+    private var deletionUiWasAttached = false
     private val selectedPhotos = LinkedHashMap<String, PhotoMetadata>()
 
     fun initialize() {
@@ -43,7 +52,22 @@ class GalleryViewModel(
         loadCached(access)
     }
 
+    /**
+     * A recreated Activity must never resume preparation or resend an old request. An OS request
+     * that is already visible remains pending so its one Activity result can still be consumed.
+     */
+    fun onDeletionUiAttached() {
+        if (!deletionUiWasAttached) {
+            deletionUiWasAttached = true
+            return
+        }
+        if (_uiState.value.deletionPhase != DeletionPhase.AWAITING_OS_RESULT) {
+            discardDeletionSession(outcome = null, clearSelection = false)
+        }
+    }
+
     fun selectFolder(access: FolderAccess) {
+        if (_uiState.value.deletionControlsLocked) return
         try {
             folderSelectionStore.persist(access)
         } catch (_: LocalFolderRequiredException) {
@@ -60,6 +84,7 @@ class GalleryViewModel(
     }
 
     fun update() {
+        if (_uiState.value.deletionControlsLocked) return
         val access = currentAccessOrNull()
         if (access == null) {
             moveToUnselected(error = GalleryError.ACCESS_LOST)
@@ -74,7 +99,11 @@ class GalleryViewModel(
     }
 
     fun togglePhotoSelection(photo: PhotoMetadata) {
-        if (_uiState.value.isAnalyzing) return
+        val state = _uiState.value
+        if (!state.canSelectForDeletion) return
+        val currentPhoto = state.snapshot?.inspection?.photos
+            ?.firstOrNull { candidate -> candidate.documentId == photo.documentId }
+        if (currentPhoto != photo) return
         if (selectedPhotos.remove(photo.documentId) == null) {
             if (selectedPhotos.size >= MAX_DELETE_REQUEST_ITEMS) {
                 _uiState.update { it.copy(selectionLimitReached = true) }
@@ -82,40 +111,139 @@ class GalleryViewModel(
             }
             selectedPhotos[photo.documentId] = photo
         }
+        selectionGeneration++
         publishSelection(selectionLimitReached = false)
     }
 
     fun clearPhotoSelection() {
+        if (_uiState.value.deletionControlsLocked) return
+        if (selectedPhotos.isEmpty()) return
         selectedPhotos.clear()
+        selectionGeneration++
         publishSelection(selectionLimitReached = false)
     }
 
-    fun selectedPhotosForDeletion(): List<PhotoMetadata> = selectedPhotos.values.toList()
-
-    fun onDeleteRequestCompleted() {
-        selectedPhotos.clear()
+    fun beginDeletion(): DeletionSelectionSnapshot? {
+        val state = _uiState.value
+        val selectedTreeUri = state.folderAccess?.tree?.value ?: return null
+        if (state.analysisResultOrigin != AnalysisResultOrigin.CURRENTLY_SCANNED ||
+            state.isAnalyzing ||
+            state.deletionPhase != DeletionPhase.IDLE ||
+            selectedPhotos.isEmpty()
+        ) {
+            return null
+        }
+        val selection = DeletionSelectionSnapshot(
+            token = ++deletionTokenSequence,
+            selectionGeneration = selectionGeneration,
+            selectedTreeUri = selectedTreeUri,
+            photos = selectedPhotos.values.map(PhotoMetadata::toDeletionSnapshot),
+        )
+        activeDeletion = ActiveDeletion(selection = selection)
         _uiState.update {
             it.copy(
-                selectedPhotoIds = emptySet(),
-                selectionLimitReached = false,
-                deletionOutcome = DeletionOutcome.COMPLETED,
+                deletionPhase = DeletionPhase.PREPARING,
+                deletionOutcome = null,
             )
         }
-        update()
+        return selection
     }
 
-    fun onDeleteRequestCancelled() {
-        _uiState.update { it.copy(deletionOutcome = DeletionOutcome.CANCELLED) }
+    fun acceptPreparedDeletion(prepared: PreparedPhotoDeletion): Boolean {
+        val active = activeDeletion
+        val isCurrent = active != null &&
+            _uiState.value.deletionPhase == DeletionPhase.PREPARING &&
+            active.selection == prepared.selection &&
+            prepared.verifiedTargets.size == prepared.selection.photos.size &&
+            selectionGeneration == prepared.selection.selectionGeneration
+        if (!isCurrent) {
+            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            return false
+        }
+        activeDeletion = active.copy(prepared = prepared)
+        _uiState.update { it.copy(deletionPhase = DeletionPhase.AWAITING_APP_CONFIRMATION) }
+        return true
+    }
+
+    fun beginFinalDeletionValidation(prepared: PreparedPhotoDeletion): Boolean {
+        val active = activeDeletion
+        val isCurrent = active?.prepared === prepared &&
+            _uiState.value.deletionPhase == DeletionPhase.AWAITING_APP_CONFIRMATION &&
+            active.selection == prepared.selection &&
+            selectionGeneration == prepared.selection.selectionGeneration
+        if (!isCurrent) {
+            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            return false
+        }
+        _uiState.update { it.copy(deletionPhase = DeletionPhase.FINAL_VALIDATION) }
+        return true
+    }
+
+    /** Final token/generation check performed immediately before createDeleteRequest(). */
+    fun authorizeOsDeleteRequest(
+        finalized: FinalizedPhotoDeletion,
+    ): DeletionRequestAuthorization? {
+        val active = activeDeletion
+        val prepared = active?.prepared
+        val isCurrent = prepared != null &&
+            _uiState.value.deletionPhase == DeletionPhase.FINAL_VALIDATION &&
+            active.selection == finalized.selection &&
+            prepared.selection == finalized.selection &&
+            finalized.verifiedTargets.size == finalized.selection.photos.size &&
+            selectionGeneration == finalized.selection.selectionGeneration
+        if (!isCurrent) {
+            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            return null
+        }
+        activeDeletion = active.copy(finalized = finalized)
+        _uiState.update { it.copy(deletionPhase = DeletionPhase.AWAITING_OS_RESULT) }
+        return DeletionRequestAuthorization(
+            token = finalized.selection.token,
+            selectionGeneration = finalized.selection.selectionGeneration,
+            mediaUris = finalized.mediaUris,
+        )
+    }
+
+    fun cancelPreparedDeletion() {
+        discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+    }
+
+    fun onDeletionStaleOrUnverifiable() {
+        discardDeletionSession(
+            outcome = DeletionOutcome.STALE_REANALYSIS_REQUIRED,
+            clearSelection = true,
+        )
+        _uiState.update { state ->
+            state.copy(
+                analysisResultOrigin = state.snapshot?.let { AnalysisResultOrigin.CACHE_ONLY },
+            )
+        }
     }
 
     fun onDeleteRequestFailed() {
-        _uiState.update { it.copy(deletionOutcome = DeletionOutcome.FAILED) }
+        discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+    }
+
+    fun onDeleteRequestResult(osConfirmed: Boolean) {
+        val active = activeDeletion
+        if (_uiState.value.deletionPhase != DeletionPhase.AWAITING_OS_RESULT ||
+            active?.finalized == null
+        ) {
+            return
+        }
+        if (!osConfirmed) {
+            discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+            return
+        }
+        discardDeletionSession(DeletionOutcome.COMPLETED, clearSelection = true)
+        update()
     }
 
     private fun loadCached(access: FolderAccess) {
         val generation = ++requestGeneration
         analysisJob?.cancel()
-        selectedPhotos.clear()
+        clearSelectionInternal()
+        activeDeletion = null
         _uiState.value = GalleryUiState(
             isInitializing = true,
             folderAccess = access,
@@ -130,6 +258,7 @@ class GalleryViewModel(
                     isInitializing = false,
                     folderAccess = access,
                     snapshot = cached,
+                    analysisResultOrigin = cached?.let { AnalysisResultOrigin.CACHE_ONLY },
                 )
             } catch (exception: CancellationException) {
                 throw exception
@@ -152,7 +281,8 @@ class GalleryViewModel(
     private fun startAnalysis(access: FolderAccess, selectionChanged: Boolean) {
         val generation = ++requestGeneration
         analysisJob?.cancel()
-        selectedPhotos.clear()
+        clearSelectionInternal()
+        activeDeletion = null
         val previousState = _uiState.value
         val previousSnapshot = if (selectionChanged) null else previousState.snapshot
         _uiState.value = GalleryUiState(
@@ -162,6 +292,7 @@ class GalleryViewModel(
             isAnalyzing = true,
             isUpdating = previousSnapshot != null,
             deletionOutcome = previousState.deletionOutcome,
+            analysisResultOrigin = previousState.analysisResultOrigin,
         )
         analysisJob = viewModelScope.launch {
             try {
@@ -181,6 +312,7 @@ class GalleryViewModel(
                     folderAccess = latestAccess,
                     snapshot = snapshot,
                     deletionOutcome = previousState.deletionOutcome,
+                    analysisResultOrigin = AnalysisResultOrigin.CURRENTLY_SCANNED,
                 )
             } catch (exception: CancellationException) {
                 if (generation == requestGeneration) {
@@ -235,7 +367,8 @@ class GalleryViewModel(
         requestGeneration++
         analysisJob?.cancel()
         analysisJob = null
-        selectedPhotos.clear()
+        clearSelectionInternal()
+        activeDeletion = null
         _uiState.value = GalleryUiState(
             isInitializing = false,
             error = error,
@@ -252,6 +385,27 @@ class GalleryViewModel(
         }
     }
 
+    private fun discardDeletionSession(
+        outcome: DeletionOutcome?,
+        clearSelection: Boolean,
+    ) {
+        activeDeletion = null
+        if (clearSelection) clearSelectionInternal()
+        _uiState.update {
+            it.copy(
+                selectedPhotoIds = selectedPhotos.keys.toSet(),
+                selectionLimitReached = false,
+                deletionOutcome = outcome,
+                deletionPhase = DeletionPhase.IDLE,
+            )
+        }
+    }
+
+    private fun clearSelectionInternal() {
+        selectedPhotos.clear()
+        selectionGeneration++
+    }
+
     class Factory(
         private val analysisEngine: FolderAnalysisEngine,
         private val folderSelectionStore: FolderSelectionStore,
@@ -266,3 +420,9 @@ class GalleryViewModel(
         }
     }
 }
+
+private data class ActiveDeletion(
+    val selection: DeletionSelectionSnapshot,
+    val prepared: PreparedPhotoDeletion? = null,
+    val finalized: FinalizedPhotoDeletion? = null,
+)

@@ -3,6 +3,10 @@ package com.morbee.galaxyphotoinspector.ui.gallery
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
 import com.morbee.galaxyphotoinspector.domain.analysis.InMemoryAnalysisCache
 import com.morbee.galaxyphotoinspector.domain.analysis.PhotoContentAnalyzer
+import com.morbee.galaxyphotoinspector.data.deletion.CurrentPhotoIdentity
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
+import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
@@ -24,6 +28,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -181,20 +186,23 @@ class GalleryViewModelTest {
         val first = photo("first")
         val second = photo("second")
         val viewModel = viewModel(
-            repository = PhotoTreeRepository { _, _ -> inspection() },
+            repository = PhotoTreeRepository { _, _ -> inspection(photos = listOf(first, second)) },
             cache = InMemoryAnalysisCache(inspection(photos = listOf(first, second))),
             store = FakeFolderSelectionStore(ACCESS),
         )
         viewModel.initialize()
         advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
 
         viewModel.togglePhotoSelection(second)
 
         assertEquals(setOf(second.documentId), viewModel.uiState.value.selectedPhotoIds)
-        assertEquals(listOf(second), viewModel.selectedPhotosForDeletion())
+        assertEquals(listOf(second.documentId), viewModel.beginDeletion()?.photos?.map { it.documentId })
 
+        viewModel.cancelPreparedDeletion()
         viewModel.togglePhotoSelection(second)
-        assertTrue(viewModel.selectedPhotosForDeletion().isEmpty())
+        assertTrue(viewModel.uiState.value.selectedPhotoIds.isEmpty())
     }
 
     @Test
@@ -202,11 +210,13 @@ class GalleryViewModelTest {
         setMainDispatcher()
         val selected = photo("selected")
         val viewModel = viewModel(
-            repository = PhotoTreeRepository { _, _ -> inspection() },
+            repository = PhotoTreeRepository { _, _ -> inspection(photos = listOf(selected)) },
             cache = InMemoryAnalysisCache(inspection(photos = listOf(selected))),
             store = FakeFolderSelectionStore(ACCESS),
         )
         viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
         advanceUntilIdle()
         viewModel.togglePhotoSelection(selected)
 
@@ -214,7 +224,155 @@ class GalleryViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value.selectedPhotoIds.isEmpty())
-        assertTrue(viewModel.selectedPhotosForDeletion().isEmpty())
+    }
+
+    @Test
+    fun cachedResultsCannotBeSelectedOrUsedToBeginDeletion() = runTest {
+        setMainDispatcher()
+        val cached = photo("cached")
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos = listOf(cached)) },
+            cache = InMemoryAnalysisCache(inspection(photos = listOf(cached))),
+            store = FakeFolderSelectionStore(ACCESS),
+        )
+
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(cached)
+
+        assertEquals(AnalysisResultOrigin.CACHE_ONLY, viewModel.uiState.value.analysisResultOrigin)
+        assertTrue(viewModel.uiState.value.selectedPhotoIds.isEmpty())
+        assertNull(viewModel.beginDeletion())
+    }
+
+    @Test
+    fun selectionCannotBeRemovedOrExpandedWhileDeletionIsPreparing() = runTest {
+        setMainDispatcher()
+        val first = photo("first")
+        val second = photo("second")
+        val viewModel = currentViewModel(first, second)
+
+        viewModel.togglePhotoSelection(first)
+        val transaction = viewModel.beginDeletion()
+        viewModel.togglePhotoSelection(first)
+        viewModel.togglePhotoSelection(second)
+        viewModel.clearPhotoSelection()
+
+        assertNotNull(transaction)
+        assertEquals(setOf(first.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(listOf(first.documentId), transaction?.photos?.map { it.documentId })
+        assertEquals(DeletionPhase.PREPARING, viewModel.uiState.value.deletionPhase)
+    }
+
+    @Test
+    fun generationOrTokenMismatchCannotAuthorizeOsRequest() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = currentViewModel(selected)
+        viewModel.togglePhotoSelection(selected)
+        val transaction = requireNotNull(viewModel.beginDeletion())
+        val target = currentIdentity(transaction)
+        val prepared = PreparedPhotoDeletion(transaction, listOf(target))
+        assertTrue(viewModel.acceptPreparedDeletion(prepared))
+        assertTrue(viewModel.beginFinalDeletionValidation(prepared))
+        val mismatched = DeletionSelectionSnapshot(
+            token = transaction.token + 1L,
+            selectionGeneration = transaction.selectionGeneration + 1L,
+            selectedTreeUri = transaction.selectedTreeUri,
+            photos = transaction.photos,
+        )
+
+        val authorization = viewModel.authorizeOsDeleteRequest(
+            FinalizedPhotoDeletion(mismatched, listOf(target))
+        )
+
+        assertNull(authorization)
+        assertEquals(DeletionPhase.IDLE, viewModel.uiState.value.deletionPhase)
+    }
+
+    @Test
+    fun osConfirmationCancellationKeepsSelectionAndClearsPendingTransaction() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = currentViewModel(selected)
+        viewModel.togglePhotoSelection(selected)
+        val transaction = requireNotNull(viewModel.beginDeletion())
+        val target = currentIdentity(transaction)
+        val prepared = PreparedPhotoDeletion(transaction, listOf(target))
+        assertTrue(viewModel.acceptPreparedDeletion(prepared))
+        assertTrue(viewModel.beginFinalDeletionValidation(prepared))
+        assertNotNull(
+            viewModel.authorizeOsDeleteRequest(FinalizedPhotoDeletion(transaction, listOf(target)))
+        )
+
+        viewModel.onDeleteRequestResult(osConfirmed = false)
+
+        assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(DeletionPhase.IDLE, viewModel.uiState.value.deletionPhase)
+        assertEquals(DeletionOutcome.CANCELLED, viewModel.uiState.value.deletionOutcome)
+    }
+
+    @Test
+    fun processRecreationDoesNotRestoreOrResendPreparedDeletion() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val cache = InMemoryAnalysisCache()
+        val store = FakeFolderSelectionStore(ACCESS)
+        val oldViewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos = listOf(selected)) },
+            cache = cache,
+            store = store,
+        )
+        oldViewModel.initialize()
+        advanceUntilIdle()
+        oldViewModel.update()
+        advanceUntilIdle()
+        oldViewModel.togglePhotoSelection(selected)
+        assertNotNull(oldViewModel.beginDeletion())
+
+        val recreatedViewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> error("must not rescan") },
+            cache = cache,
+            store = store,
+        )
+        recreatedViewModel.onDeletionUiAttached()
+        recreatedViewModel.initialize()
+        advanceUntilIdle()
+
+        assertEquals(DeletionPhase.IDLE, recreatedViewModel.uiState.value.deletionPhase)
+        assertEquals(AnalysisResultOrigin.CACHE_ONLY, recreatedViewModel.uiState.value.analysisResultOrigin)
+        assertTrue(recreatedViewModel.uiState.value.selectedPhotoIds.isEmpty())
+        assertNull(recreatedViewModel.beginDeletion())
+    }
+
+    @Test
+    fun activityRecreationDiscardsPreparationButNeverResendsIt() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = currentViewModel(selected)
+        viewModel.onDeletionUiAttached()
+        viewModel.togglePhotoSelection(selected)
+        assertNotNull(viewModel.beginDeletion())
+
+        viewModel.onDeletionUiAttached()
+
+        assertEquals(DeletionPhase.IDLE, viewModel.uiState.value.deletionPhase)
+        assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
+    }
+
+    private suspend fun TestScope.currentViewModel(
+        vararg photos: PhotoMetadata,
+    ): GalleryViewModel {
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos = photos.toList()) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        return viewModel
     }
 
     private fun TestScope.viewModel(
@@ -270,8 +428,23 @@ private fun photo(id: String) = PhotoMetadata(
     relativePath = "$id.jpg",
     mimeType = "image/jpeg",
     sizeBytes = 100L,
-    lastModifiedMillis = null,
+    lastModifiedMillis = 1_700_000_000_000L,
 )
+
+private fun currentIdentity(selection: DeletionSelectionSnapshot): CurrentPhotoIdentity {
+    val photo = selection.photos.single()
+    return CurrentPhotoIdentity(
+        documentId = photo.documentId,
+        documentUri = photo.documentUri,
+        displayName = photo.displayName,
+        mimeType = photo.mimeType,
+        sizeBytes = photo.sizeBytes,
+        lastModifiedMillis = photo.lastModifiedMillis,
+        mediaUri = "content://media/external/images/media/1",
+        mediaStoreVolume = "external",
+        mediaStoreId = 1L,
+    )
+}
 
 private val TREE = TreeReference("content://selected/tree/root")
 private val ACCESS = FolderAccess(TREE, canWrite = true)

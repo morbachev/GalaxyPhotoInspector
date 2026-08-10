@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionFinalizationResult
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
@@ -75,21 +78,17 @@ fun GalleryRoute(
     val coroutineScope = rememberCoroutineScope()
     var preparedDeletion by remember { mutableStateOf<PreparedPhotoDeletion?>(null) }
     var deletionPreparationFailed by remember { mutableStateOf(false) }
-    var isPreparingDeletion by remember { mutableStateOf(false) }
     val folderLauncher = rememberLauncherForActivityResult(OpenDocumentTreeGrant()) { access ->
         if (access != null) viewModel.selectFolder(access)
     }
     val deletionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.onDeleteRequestCompleted()
-        } else {
-            viewModel.onDeleteRequestCancelled()
-        }
+        viewModel.onDeleteRequestResult(result.resultCode == Activity.RESULT_OK)
     }
 
     LaunchedEffect(viewModel) {
+        viewModel.onDeletionUiAttached()
         viewModel.initialize()
     }
 
@@ -103,49 +102,73 @@ fun GalleryRoute(
         onTogglePhotoSelection = viewModel::togglePhotoSelection,
         onClearPhotoSelection = viewModel::clearPhotoSelection,
         onRequestDeletion = {
-            if (!isPreparingDeletion) {
+            val selection = viewModel.beginDeletion()
+            if (selection != null) {
                 coroutineScope.launch {
-                    isPreparingDeletion = true
                     try {
-                        val prepared = deletionCoordinator.prepare(
-                            viewModel.selectedPhotosForDeletion()
-                        )
-                        if (prepared.deletableCount == 0) {
-                            deletionPreparationFailed = true
-                        } else {
-                            preparedDeletion = prepared
+                        when (val result = deletionCoordinator.prepare(selection)) {
+                            is DeletionPreparationResult.Ready -> {
+                                if (viewModel.acceptPreparedDeletion(result.prepared)) {
+                                    preparedDeletion = result.prepared
+                                }
+                            }
+
+                            DeletionPreparationResult.StaleOrUnverifiable -> {
+                                viewModel.onDeletionStaleOrUnverifiable()
+                            }
                         }
                     } catch (exception: CancellationException) {
                         throw exception
                     } catch (_: Exception) {
+                        viewModel.onDeleteRequestFailed()
                         deletionPreparationFailed = true
-                    } finally {
-                        isPreparingDeletion = false
                     }
                 }
             }
         },
-        isPreparingDeletion = isPreparingDeletion,
         modifier = modifier,
     )
 
     preparedDeletion?.let { prepared ->
         DeleteConfirmationDialog(
             prepared = prepared,
-            onDismiss = { preparedDeletion = null },
+            onDismiss = {
+                preparedDeletion = null
+                viewModel.cancelPreparedDeletion()
+            },
             onConfirm = {
-                val request = try {
-                    IntentSenderRequest.Builder(
-                        deletionCoordinator.createDeleteIntentSender(prepared)
-                    ).build()
-                } catch (_: Exception) {
+                if (!viewModel.beginFinalDeletionValidation(prepared)) {
                     preparedDeletion = null
-                    viewModel.onDeleteRequestFailed()
-                    deletionPreparationFailed = true
                     return@DeleteConfirmationDialog
                 }
                 preparedDeletion = null
-                deletionLauncher.launch(request)
+                coroutineScope.launch {
+                    try {
+                        when (val result = deletionCoordinator.finalize(prepared)) {
+                            is DeletionFinalizationResult.Ready -> {
+                                val authorization = viewModel.authorizeOsDeleteRequest(
+                                    result.finalized
+                                ) ?: return@launch
+                                val request = IntentSenderRequest.Builder(
+                                    deletionCoordinator.createDeleteIntentSender(
+                                        result.finalized,
+                                        authorization,
+                                    )
+                                ).build()
+                                deletionLauncher.launch(request)
+                            }
+
+                            DeletionFinalizationResult.StaleOrUnverifiable -> {
+                                viewModel.onDeletionStaleOrUnverifiable()
+                            }
+                        }
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (_: Exception) {
+                        viewModel.onDeleteRequestFailed()
+                        deletionPreparationFailed = true
+                    }
+                }
             },
         )
     }
@@ -173,7 +196,6 @@ fun GalleryScreen(
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onClearPhotoSelection: () -> Unit,
     onRequestDeletion: () -> Unit,
-    isPreparingDeletion: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
@@ -226,11 +248,16 @@ fun GalleryScreen(
             if (uiState.selectedPhotoIds.isNotEmpty()) {
                 SelectionActionBar(
                     selectedCount = uiState.selectedPhotoIds.size,
-                    enabled = !uiState.isAnalyzing && !isPreparingDeletion,
-                    isPreparing = isPreparingDeletion,
+                    enabled = uiState.canSelectForDeletion,
+                    isPreparing = uiState.deletionControlsLocked,
                     onClear = onClearPhotoSelection,
                     onDelete = onRequestDeletion,
                 )
+            }
+            if (uiState.analysisResultOrigin == AnalysisResultOrigin.CACHE_ONLY &&
+                uiState.snapshot != null
+            ) {
+                SafetyNotice(text = stringResource(R.string.cached_result_delete_disabled))
             }
             uiState.deletionOutcome?.let { outcome ->
                 DeletionOutcomeBanner(outcome)
@@ -259,6 +286,7 @@ fun GalleryScreen(
                 },
                 onShowMore = { detailLimit += DETAIL_PAGE_SIZE },
                 onTogglePhotoSelection = onTogglePhotoSelection,
+                controlsEnabled = !uiState.deletionControlsLocked,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -280,6 +308,7 @@ private fun GalleryBody(
     onOpenGroup: (Int) -> Unit,
     onShowMore: () -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -295,7 +324,9 @@ private fun GalleryBody(
             )
             Text(stringResource(R.string.folder_not_selected_description))
             uiState.error?.let { ErrorText(it) }
-            Button(onClick = onSelectFolder) { Text(stringResource(R.string.select_folder)) }
+            Button(onClick = onSelectFolder, enabled = controlsEnabled) {
+                Text(stringResource(R.string.select_folder))
+            }
         }
 
         view == GalleryView.OVERVIEW -> OverviewScreen(
@@ -305,25 +336,30 @@ private fun GalleryBody(
             onOpenMotion = onOpenMotion,
             onOpenCompression = onOpenCompression,
             onOpenDuplicate = onOpenDuplicate,
+            controlsEnabled = controlsEnabled,
             modifier = modifier,
         )
 
         uiState.snapshot == null -> CenteredMessage(modifier) {
             Text(stringResource(R.string.no_analysis_cache))
-            Button(onClick = onUpdate) { Text(stringResource(R.string.start_analysis)) }
+            Button(onClick = onUpdate, enabled = controlsEnabled) {
+                Text(stringResource(R.string.start_analysis))
+            }
         }
 
         view == GalleryView.MOTION -> MotionPhotoScreen(
             snapshot = uiState.snapshot,
             selectedPhotoIds = uiState.selectedPhotoIds,
-            selectionEnabled = !uiState.isAnalyzing,
+            selectionEnabled = uiState.canSelectForDeletion,
+            filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
             modifier = modifier,
         )
         view == GalleryView.COMPRESSION -> CompressionCandidateScreen(
             snapshot = uiState.snapshot,
             selectedPhotoIds = uiState.selectedPhotoIds,
-            selectionEnabled = !uiState.isAnalyzing,
+            selectionEnabled = uiState.canSelectForDeletion,
+            filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
             modifier = modifier,
         )
@@ -339,7 +375,7 @@ private fun GalleryBody(
             limit = detailLimit,
             onShowMore = onShowMore,
             selectedPhotoIds = uiState.selectedPhotoIds,
-            selectionEnabled = !uiState.isAnalyzing,
+            selectionEnabled = uiState.canSelectForDeletion,
             onTogglePhotoSelection = onTogglePhotoSelection,
             modifier = modifier,
         )
@@ -354,6 +390,7 @@ private fun OverviewScreen(
     onOpenMotion: () -> Unit,
     onOpenCompression: () -> Unit,
     onOpenDuplicate: (DuplicateCategory) -> Unit,
+    controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val snapshot = uiState.snapshot
@@ -367,7 +404,8 @@ private fun OverviewScreen(
                 canWrite = uiState.folderAccess?.canWrite == true,
                 onSelectFolder = onSelectFolder,
                 onUpdate = onUpdate,
-                updateEnabled = !uiState.isAnalyzing,
+                controlsEnabled = controlsEnabled,
+                updateEnabled = !uiState.isAnalyzing && controlsEnabled,
             )
         }
         uiState.error?.let { error -> item { StatusCard { ErrorText(error) } } }
@@ -379,7 +417,9 @@ private fun OverviewScreen(
                 StatusCard {
                     Text(stringResource(R.string.no_analysis_cache))
                     if (!uiState.isAnalyzing) {
-                        Button(onClick = onUpdate) { Text(stringResource(R.string.start_analysis)) }
+                        Button(onClick = onUpdate, enabled = controlsEnabled) {
+                            Text(stringResource(R.string.start_analysis))
+                        }
                     }
                 }
             }
@@ -425,6 +465,7 @@ private fun MotionPhotoScreen(
     snapshot: AnalysisSnapshot,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
+    filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -467,6 +508,7 @@ private fun MotionPhotoScreen(
                 FilterChip(
                     selected = motionOnly,
                     onClick = { motionOnly = !motionOnly },
+                    enabled = filtersEnabled,
                     label = { Text(stringResource(R.string.motion_only_filter)) },
                 )
             }
@@ -491,6 +533,7 @@ private fun CompressionCandidateScreen(
     snapshot: AnalysisSnapshot,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
+    filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -526,11 +569,13 @@ private fun CompressionCandidateScreen(
                     FilterChip(
                         selected = includeOther,
                         onClick = { includeOther = !includeOther },
+                        enabled = filtersEnabled,
                         label = { Text(stringResource(R.string.other_device_filter)) },
                     )
                     FilterChip(
                         selected = includeUnknown,
                         onClick = { includeUnknown = !includeUnknown },
+                        enabled = filtersEnabled,
                         label = { Text(stringResource(R.string.no_exif_device_filter)) },
                     )
                 }
@@ -540,6 +585,7 @@ private fun CompressionCandidateScreen(
                         FilterChip(
                             selected = thresholdMiB == choice,
                             onClick = { thresholdMiB = choice },
+                            enabled = filtersEnabled,
                             label = { Text("${choice}MiB") },
                         )
                     }
@@ -666,18 +712,35 @@ private fun DeleteConfirmationDialog(
         title = { Text(stringResource(R.string.delete_confirmation_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    stringResource(
-                        R.string.delete_confirmation_counts,
-                        prepared.selectedCount,
-                        prepared.deletableCount,
-                        prepared.unavailableCount,
-                    )
-                )
-                Text(stringResource(R.string.delete_confirmation_warning))
-                if (prepared.unavailableCount > 0) {
-                    Text(stringResource(R.string.delete_unavailable_items_notice))
+                Text(stringResource(R.string.delete_confirmation_count, prepared.selectedCount))
+                Text(stringResource(R.string.delete_target_list))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = prepared.photos,
+                        key = { photo -> photo.documentUri },
+                    ) { photo ->
+                        Column {
+                            Text(
+                                text = photo.displayName,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = photo.relativePath,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
+                Text(stringResource(R.string.delete_confirmation_warning))
             }
         },
         confirmButton = {
@@ -735,6 +798,8 @@ private fun DeletionOutcomeBanner(outcome: DeletionOutcome) {
         DeletionOutcome.COMPLETED -> stringResource(R.string.delete_completed_refreshing)
         DeletionOutcome.CANCELLED -> stringResource(R.string.delete_cancelled)
         DeletionOutcome.FAILED -> stringResource(R.string.delete_request_failed)
+        DeletionOutcome.STALE_REANALYSIS_REQUIRED ->
+            stringResource(R.string.delete_stale_reanalysis_required)
     }
     SafetyNotice(message)
 }
@@ -796,6 +861,7 @@ private fun SelectedFolderCard(
     canWrite: Boolean,
     onSelectFolder: () -> Unit,
     onUpdate: () -> Unit,
+    controlsEnabled: Boolean,
     updateEnabled: Boolean,
 ) {
     Surface(
@@ -829,7 +895,7 @@ private fun SelectedFolderCard(
                 modifier = Modifier.align(Alignment.End),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(onClick = onSelectFolder) {
+                TextButton(onClick = onSelectFolder, enabled = controlsEnabled) {
                     Text(stringResource(R.string.change_folder))
                 }
                 Button(onClick = onUpdate, enabled = updateEnabled) {

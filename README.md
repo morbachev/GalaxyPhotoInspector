@@ -16,7 +16,9 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 解析を手動更新・キャンセルし、進捗とスキップ件数を表示する。
 - 必要最小限の解析メタデータをアプリ内部のSQLiteへ保存し、次回起動時は保存結果を表示する。
 - Motion Photo一覧、圧縮候補一覧、重複候補グループ詳細で、ユーザーが写真を1件ずつ削除対象として選択する。
-- アプリ内で対象件数を再確認した後、Android OS標準の `MediaStore.createDeleteRequest()` 確認画面を表示する。
+- 保存済みキャッシュ表示中は削除選択を無効にし、手動の「更新」で現在の写真を再解析した後だけ削除対象を選択できる。
+- 削除開始時に選択対象を不変スナップショットとして固定し、ファイル名と相対パスを含む対象一覧をアプリ内で再確認する。
+- 現在実体との全件一致を2回確認した後だけ、Android OS標準の `MediaStore.createDeleteRequest()` 確認画面を表示する。
 - OS側でユーザーが許可した場合だけ、選択した写真を削除し、その後に選択フォルダを再解析する。
 
 ## 現在できないこと
@@ -49,13 +51,18 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 
 通常解析は `openFileDescriptor(..., "r", ...)` とメタデータqueryだけを使用し、SAF WRITE grantを使用しません。本番ソースには `createDocument`、`deleteDocument`、`renameDocument`、`moveDocument`、出力ストリーム、ファイルパスによる削除はありません。
 
-明示削除ではSAFの削除APIを使用せず、選択済みDocument URIを `MediaStore.getMediaUri()` で同じ実体のMediaStore URIへ変換します。変換できない項目は削除不能として拒否します。変換できた項目だけについて `MediaStore.createDeleteRequest()` を1回呼び、Android OSの確認画面を必ず経由します。削除に必要な能力はこのOS確認の瞬間だけに限定され、OS確認を回避するフォールバックはありません。
+明示削除ではSAFの削除APIを使用しません。削除開始時に、選択中の写真、選択世代、トークンを不変スナップショットとして固定します。準備開始からOS確認結果が返るまで、Checkbox、選択解除、フォルダ変更、更新、削除対象に影響するフィルターをロックします。
+
+各Document URIについて、選択ツリー配下であること、document ID、URI、表示名、MIMEタイプ、サイズ、更新日時を現在のProviderへ照会します。さらに `MediaStore.getMediaUri()` で同じ実体のMediaStore URIへ変換し、個別のMediaStore行のID、volume、表示名、MIMEタイプ、サイズも照合します。アプリ内確認後、OS要求を作る直前に同じ全件確認をもう一度行います。1件でも消失・変更・取得不能・変換不能ならバッチ全体を中止し、部分的な削除要求や別方式へのフォールバックは行いません。
+
+全件の再確認結果、固定済みURI集合、選択トークン、選択世代が一致した場合に限り `MediaStore.createDeleteRequest()` を1回呼び、Android OSの確認画面を必ず経由します。OS確認中のURI集合はメモリ上で保持し、Activity再生成で古い準備処理を自動再送しません。プロセスが失われた場合は削除トランザクション自体を復元せず、キャッシュ表示から再解析・再選択を要求します。
 
 ### 写真を変更し得るコードの境界
 
 - `data/deletion/PhotoDeletionCoordinator.kt` だけがMediaStore削除確認APIへ到達できる。
 - `MediaStore.getMediaUri()` は上記ファイルに1か所だけ存在する。
 - `MediaStore.createDeleteRequest()` は上記ファイルに1か所だけ存在する。
+- `data/deletion/PhotoDeletionTransaction.kt` は変更APIを持たず、削除対象の不変スナップショットと全件一致検証だけを担当する。
 - `ContentResolver.delete()`、`DocumentsContract.deleteDocument()`、`File.delete()`、`Files.delete()` は使用しない。
 - 解析Repository、EXIF/XMP解析、重複判定、SQLiteキャッシュから削除コンポーネントを参照しない。
 
@@ -114,6 +121,10 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - アプリ内確認後にAndroid OS標準の削除確認画面が必ず表示され、OS側でキャンセルすると写真が残ること。
 - OS側で許可した場合、チェックした写真だけが削除され、未選択写真は変更されず、解析結果が更新されること。
 - MediaStore URIへ変換できないDocument URIが「安全なOS確認付き削除を利用できない」ものとして拒否されること。
+- アプリ再起動直後の保存済み結果では削除選択が無効で、「更新」後だけ選択できること。
+- 選択後に写真を別アプリで変更・削除した場合、バッチ全体が中止されて再解析を求められること。
+- 削除準備中からOS結果が返るまで、選択・フォルダ・更新・関連フィルターを変更できないこと。
+- アプリ内削除確認にファイル名と相対パスの一覧が表示され、OS確認へ渡る対象と一致すること。
 - 削除後も上書き・移動・リネーム・コピー・共有・外部送信が発生しないこと。
 
 ## 技術構成
