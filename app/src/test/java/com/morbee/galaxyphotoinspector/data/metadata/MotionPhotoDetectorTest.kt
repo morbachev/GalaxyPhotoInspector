@@ -53,7 +53,7 @@ class MotionPhotoDetectorTest {
             error("Wrong namespace must not trigger a file-body probe")
         }
 
-        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
         assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
     }
 
@@ -194,14 +194,14 @@ class MotionPhotoDetectorTest {
     }
 
     @Test
-    fun imageWithoutMotionMetadataIsNotMotionPhoto() {
+    fun imageWithoutMotionMetadataIsUnknownBecauseOtherLocationsAreNotExcluded() {
         val xmp = xmpDocument(descriptionAttributes = "", directory = "")
 
         val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
             error("No motion metadata must not trigger a file-body probe")
         }
 
-        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
         assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
     }
 

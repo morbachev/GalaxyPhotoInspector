@@ -227,7 +227,7 @@ internal object MotionPhotoDetector {
                 evidence,
             )
             XmpMotionMetadata.NoMotionMetadata -> return result(
-                MotionPhotoStatus.NOT_MOTION,
+                MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.MOTION_METADATA_NOT_PRESENT,
                 evidence,
             )
