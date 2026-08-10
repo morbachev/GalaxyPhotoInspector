@@ -63,9 +63,9 @@ class DuplicateCandidateAnalyzerTest {
         assertEquals("photo.jpg", analyzer.filenameKey("ＰＨＯＴＯ (１).JPG"))
     }
 
-    @Test(timeout = 5_000)
-    fun fiftyThousandUniqueFilesRemainUngroupedWithoutExcessiveDelay() {
-        val photos = List(50_000) { index ->
+    @Test(timeout = 10_000)
+    fun oneHundredThousandUniqueFilesRemainUngroupedWithoutExcessiveDelay() {
+        val photos = List(100_000) { index ->
             photo(index.toString(), "unique-$index.jpg", index.toLong())
         }
 

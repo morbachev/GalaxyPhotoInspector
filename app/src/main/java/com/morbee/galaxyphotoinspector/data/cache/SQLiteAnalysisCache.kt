@@ -15,6 +15,8 @@ import com.morbee.galaxyphotoinspector.domain.model.SkipSummary
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class SQLiteAnalysisCache(
@@ -25,6 +27,8 @@ class SQLiteAnalysisCache(
     private val databaseHelper = CacheDatabaseHelper(context.applicationContext, databaseName)
 
     override suspend fun load(tree: TreeReference): FolderInspection? = withContext(ioDispatcher) {
+        val operationContext = currentCoroutineContext()
+        operationContext.ensureActive()
         val database = databaseHelper.readableDatabase
         val header = database.query(
             HEADER_TABLE,
@@ -36,6 +40,7 @@ class SQLiteAnalysisCache(
             null,
             "1",
         ).use { cursor ->
+            operationContext.ensureActive()
             if (!cursor.moveToFirst()) return@withContext null
             CacheHeader(
                 folderName = cursor.string(COL_FOLDER_NAME).orEmpty(),
@@ -60,12 +65,18 @@ class SQLiteAnalysisCache(
             COL_POSITION,
         ).use { cursor ->
             buildList(cursor.count.coerceAtMost(MAX_PREALLOCATED_ROWS)) {
+                var rowIndex = 0
                 while (cursor.moveToNext()) {
+                    if (rowIndex % CANCELLATION_CHECK_INTERVAL == 0) {
+                        operationContext.ensureActive()
+                    }
                     val photo = runCatching { cursor.toPhotoMetadata() }.getOrNull()
                     if (photo == null) malformedCachedRows++ else add(photo)
+                    rowIndex++
                 }
             }
         }
+        operationContext.ensureActive()
         FolderInspection(
             folderName = header.folderName,
             photos = photos,
@@ -81,6 +92,8 @@ class SQLiteAnalysisCache(
         tree: TreeReference,
         inspection: FolderInspection,
     ) = withContext(ioDispatcher) {
+        val operationContext = currentCoroutineContext()
+        operationContext.ensureActive()
         val database = databaseHelper.writableDatabase
         database.beginTransaction()
         try {
@@ -101,12 +114,16 @@ class SQLiteAnalysisCache(
                 },
             )
             inspection.photos.forEachIndexed { position, photo ->
+                if (position % CANCELLATION_CHECK_INTERVAL == 0) {
+                    operationContext.ensureActive()
+                }
                 database.insertOrThrow(
                     PHOTO_TABLE,
                     null,
                     photo.toContentValues(position),
                 )
             }
+            operationContext.ensureActive()
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -114,11 +131,14 @@ class SQLiteAnalysisCache(
     }
 
     override suspend fun clear() = withContext(ioDispatcher) {
+        val operationContext = currentCoroutineContext()
+        operationContext.ensureActive()
         val database = databaseHelper.writableDatabase
         database.beginTransaction()
         try {
             database.delete(PHOTO_TABLE, null, null)
             database.delete(HEADER_TABLE, null, null)
+            operationContext.ensureActive()
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -284,4 +304,5 @@ private const val COL_MOTION_STATUS = "motion_status"
 private const val COL_STILL_BYTES = "still_bytes"
 private const val COL_MOTION_BYTES = "motion_bytes"
 private const val COL_ANALYSIS_ISSUE = "analysis_issue"
-private const val MAX_PREALLOCATED_ROWS = 50_000
+private const val MAX_PREALLOCATED_ROWS = 100_000
+private const val CANCELLATION_CHECK_INTERVAL = 256

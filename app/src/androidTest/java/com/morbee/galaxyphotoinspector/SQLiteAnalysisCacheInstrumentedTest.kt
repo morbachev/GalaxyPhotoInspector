@@ -8,10 +8,14 @@ import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +71,38 @@ class SQLiteAnalysisCacheInstrumentedTest {
         cache.clear()
         assertNull(cache.load(TREE))
     }
+
+    @Test
+    fun cancellationDuringLargeReplacementRollsBackAndKeepsPreviousCache() = runBlocking {
+        val previous = FolderInspection(
+            folderName = "Previous",
+            photos = listOf(photo("previous")),
+            analyzedAtMillis = 1L,
+        )
+        cache.replace(TREE, previous)
+        val replacement = FolderInspection(
+            folderName = "Replacement",
+            photos = List(100_000) { index -> photo("replacement-$index") },
+            analyzedAtMillis = 2L,
+        )
+
+        val replacementJob = launch { cache.replace(TREE, replacement) }
+        delay(25)
+        replacementJob.cancelAndJoin()
+
+        assertTrue(replacementJob.isCancelled)
+        assertEquals(previous, cache.load(TREE))
+    }
+
+    private fun photo(id: String) = PhotoMetadata(
+        documentId = id,
+        documentUri = "content://synthetic/document/$id",
+        displayName = "$id.jpg",
+        relativePath = "$id.jpg",
+        mimeType = "image/jpeg",
+        sizeBytes = 1L,
+        lastModifiedMillis = null,
+    )
 
     private companion object {
         const val TEST_DATABASE = "photo_analysis_cache_instrumented_test.db"

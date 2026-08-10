@@ -19,12 +19,12 @@ class DuplicateCandidateAnalyzer : DuplicateAnalyzer {
         checkCancellation: () -> Unit,
     ): DuplicateCandidates {
         val filenameGroups = photos.toCandidateGroups(checkCancellation) { filenameKey(it.displayName) }
-        val sizeGroups = photos
-            .filter { it.sizeBytes != null && it.sizeBytes >= 0L }
-            .toCandidateGroups(checkCancellation) { it.sizeBytes!! }
-        val highConfidenceGroups = photos
-            .filter { it.sizeBytes != null && it.sizeBytes >= 0L }
-            .toCandidateGroups(checkCancellation) { filenameKey(it.displayName) to it.sizeBytes!! }
+        val sizeGroups = photos.toCandidateGroups(checkCancellation) { photo ->
+            photo.sizeBytes?.takeIf { it >= 0L }
+        }
+        val highConfidenceGroups = photos.toCandidateGroups(checkCancellation) { photo ->
+            photo.sizeBytes?.takeIf { it >= 0L }?.let { filenameKey(photo.displayName) to it }
+        }
 
         return DuplicateCandidates(
             filenameCandidates = filenameGroups,
@@ -61,14 +61,14 @@ class DuplicateCandidateAnalyzer : DuplicateAnalyzer {
     }
 }
 
-private fun <K> List<PhotoMetadata>.toCandidateGroups(
+private fun <K : Any> List<PhotoMetadata>.toCandidateGroups(
     checkCancellation: () -> Unit,
-    keySelector: (PhotoMetadata) -> K,
+    keySelector: (PhotoMetadata) -> K?,
 ): List<DuplicateCandidateGroup> {
     val buckets = HashMap<K, Any>(size.coerceAtMost(MAX_INITIAL_BUCKETS))
     forEachIndexed { index, photo ->
         if (index % CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
-        val key = keySelector(photo)
+        val key = keySelector(photo) ?: return@forEachIndexed
         when (val existing = buckets[key]) {
             null -> buckets[key] = photo
             is PhotoMetadata -> buckets[key] = mutableListOf(existing, photo)
@@ -79,25 +79,32 @@ private fun <K> List<PhotoMetadata>.toCandidateGroups(
         }
     }
     checkCancellation()
-    return buckets.values
-    .asSequence()
-    .filterIsInstance<List<PhotoMetadata>>()
-    .map { candidates ->
-        DuplicateCandidateGroup(
-            files = candidates.sortedWith(
-                compareBy<PhotoMetadata> { it.relativePath.lowercase(Locale.ROOT) }
-                    .thenBy { it.documentId }
-            )
-        )
+    val fileComparator = compareBy<PhotoMetadata> { it.relativePath.lowercase(Locale.ROOT) }
+        .thenBy { it.documentId }
+    val groups = buckets.values.mapNotNull { value ->
+        @Suppress("UNCHECKED_CAST")
+        val candidates = value as? MutableList<PhotoMetadata> ?: return@mapNotNull null
+        var comparisons = 0
+        candidates.sortWith { first, second ->
+            if (comparisons++ % SORT_CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
+            fileComparator.compare(first, second)
+        }
+        DuplicateCandidateGroup(files = candidates)
+    }.toMutableList()
+    var groupComparisons = 0
+    groups.sortWith { first, second ->
+        if (groupComparisons++ % SORT_CANCELLATION_CHECK_INTERVAL == 0) checkCancellation()
+        GROUP_COMPARATOR.compare(first, second)
     }
-    .sortedWith(
-        compareByDescending<DuplicateCandidateGroup> { it.files.size }
-            .thenBy { it.files.first().relativePath.lowercase(Locale.ROOT) }
-    )
-    .toList()
+    checkCancellation()
+    return groups
 }
 
 private val NUMBERED_COPY_SUFFIX = Regex("""\s*\(\d+\)\s*$""")
 private val COPY_WORD_SUFFIX = Regex("""[\s_-]+(?:copy|コピー|複製)\s*$""")
 private const val CANCELLATION_CHECK_INTERVAL = 256
+private const val SORT_CANCELLATION_CHECK_INTERVAL = 4_096
 private const val MAX_INITIAL_BUCKETS = 65_536
+private val GROUP_COMPARATOR =
+    compareByDescending<DuplicateCandidateGroup> { it.files.size }
+        .thenBy { it.files.first().relativePath.lowercase(Locale.ROOT) }

@@ -435,8 +435,12 @@ private fun MotionPhotoScreen(
         key2 = motionOnly,
     ) {
         value = withContext(Dispatchers.Default) {
-            snapshot.inspection.photos.filter {
-                !motionOnly || it.motionPhotoStatus == MotionPhotoStatus.MOTION
+            if (motionOnly) {
+                snapshot.inspection.photos.filter {
+                    it.motionPhotoStatus == MotionPhotoStatus.MOTION
+                }
+            } else {
+                snapshot.inspection.photos
             }
         }
     }
