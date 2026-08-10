@@ -7,78 +7,284 @@ import org.junit.Test
 
 class MotionPhotoDetectorTest {
     @Test
-    fun currentContainerXmpAndConfirmedVideoBecomeMotionPhoto() {
-        val result = MotionPhotoDetector.detect(
-            xmp = currentXmp(videoLength = 4_096L),
-            fileSizeBytes = 10_000L,
-            readAt = { offset, _ ->
-                assertEquals(5_904L, offset)
-                isoBmffSignature()
-            },
-        )
+    fun namespaceAwareFormat10JpegAndConfirmedVideoBecomeMotionPhoto() {
+        val result = detectJpeg(currentXmp(videoLength = VIDEO_LENGTH))
 
         assertEquals(MotionPhotoStatus.MOTION, result.status)
-        assertEquals(5_904L, result.estimatedStillBytes)
-        assertEquals(4_096L, result.estimatedMotionBytes)
+        assertEquals(VIDEO_START, result.estimatedStillBytes)
+        assertEquals(VIDEO_LENGTH, result.estimatedMotionBytes)
     }
 
     @Test
-    fun legacyMicroVideoOffsetIsAcceptedOnlyWhenVideoIsConfirmed() {
+    fun oldMicroVideoMetadataIsNotAcceptedAsFormat10MotionPhoto() {
+        val xmp = xmpDocument(
+            descriptionAttributes = "Camera:MicroVideo=\"1\" Camera:MicroVideoOffset=\"4096\"",
+            directory = "",
+        )
+
+        val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
+            error("Legacy metadata must not trigger a file-body probe")
+        }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+    }
+
+    @Test
+    fun motionPhotoPropertyInWrongNamespaceIsNotAccepted() {
         val xmp = """
-            <rdf:Description GCamera:MicroVideo="1" GCamera:MicroVideoOffset="2048" />
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"
+                xmlns:rdf="$RDF_NS"
+                xmlns:Wrong="https://example.invalid/camera/">
+              <rdf:RDF><rdf:Description Wrong:MotionPhoto="1" Wrong:MotionPhotoVersion="1" /></rdf:RDF>
+            </x:xmpmeta>
         """.trimIndent().encodeToByteArray()
 
-        val result = MotionPhotoDetector.detect(xmp, 8_000L) { _, _ -> isoBmffSignature() }
+        val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
+            error("Wrong namespace must not trigger a file-body probe")
+        }
 
-        assertEquals(MotionPhotoStatus.MOTION, result.status)
-        assertEquals(2_048L, result.estimatedMotionBytes)
+        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
     }
 
     @Test
-    fun declarationWithoutVideoSignatureIsUnknownNotMotion() {
-        val result = MotionPhotoDetector.detect(
-            xmp = currentXmp(4_096L),
-            fileSizeBytes = 10_000L,
-            readAt = { _, _ -> ByteArray(64) },
+    fun missingOrUnsupportedVersionIsUnknown() {
+        val withoutVersion = currentXmp(VIDEO_LENGTH).decodeToString()
+            .replace(" Camera:MotionPhotoVersion=\"1\"", "")
+            .encodeToByteArray()
+        val versionTwo = currentXmp(VIDEO_LENGTH).decodeToString()
+            .replace("MotionPhotoVersion=\"1\"", "MotionPhotoVersion=\"2\"")
+            .encodeToByteArray()
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(withoutVersion).status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(versionTwo).status)
+    }
+
+    @Test
+    fun explicitNonOneMotionPhotoValueIsNotMotion() {
+        val xmp = currentXmp(VIDEO_LENGTH).decodeToString()
+            .replace("MotionPhoto=\"1\"", "MotionPhoto=\"0\"")
+            .encodeToByteArray()
+
+        val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
+            error("Disabled metadata must not trigger a file-body probe")
+        }
+
+        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+    }
+
+    @Test
+    fun primaryMustBeFirstAndMotionPhotoMustBeUniqueAndLast() {
+        val reversed = currentXmp(
+            VIDEO_LENGTH,
+            itemXml = motionItem(VIDEO_LENGTH) + primaryItem("image/jpeg"),
         )
+        val duplicateMotion = currentXmp(
+            VIDEO_LENGTH,
+            itemXml = primaryItem("image/jpeg") + motionItem(1_024) + motionItem(VIDEO_LENGTH),
+        )
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(reversed).status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(duplicateMotion).status)
+    }
+
+    @Test
+    fun itemMimeMustMatchActualPrimaryMime() {
+        val result = MotionPhotoDetector.detect(
+            currentXmp(VIDEO_LENGTH, primaryMime = "image/heic", primaryPadding = 8),
+            "image/jpeg",
+            FILE_SIZE,
+        ) { _, _ -> error("MIME mismatch must not trigger a file-body probe") }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+    }
+
+    @Test
+    fun ftypTextAwayFromTheFirstBoxIsNotAccepted() {
+        val fakeProbe = ByteArray(64).apply {
+            this[12] = 'f'.code.toByte()
+            this[13] = 't'.code.toByte()
+            this[14] = 'y'.code.toByte()
+            this[15] = 'p'.code.toByte()
+        }
+        val result = MotionPhotoDetector.detect(
+            currentXmp(VIDEO_LENGTH),
+            "image/jpeg",
+            FILE_SIZE,
+        ) { offset, _ -> if (offset == 0L) jpegSignature() else fakeProbe }
 
         assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
         assertNull(result.estimatedMotionBytes)
     }
 
     @Test
-    fun explicitDisabledValueOverridesResidualContainerMetadata() {
-        val xmp = """
-            <rdf:Description Camera:MotionPhoto="0" />
-            <Container:Item Item:Semantic="MotionPhoto" Item:Length="4096" />
+    fun residualDeclarationWithoutAppendedVideoIsUnknown() {
+        val result = MotionPhotoDetector.detect(
+            currentXmp(VIDEO_LENGTH),
+            "image/jpeg",
+            FILE_SIZE,
+        ) { offset, _ -> if (offset == 0L) jpegSignature() else ByteArray(64) }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+    }
+
+    @Test
+    fun heicRequiresTopLevelMpvdHeaderWithExactSize() {
+        val xmp = currentXmp(VIDEO_LENGTH, primaryMime = "image/heic", primaryPadding = 8)
+        val valid = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 8)
+        val wrongSize = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 7)
+
+        assertEquals(MotionPhotoStatus.MOTION, valid.status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, wrongSize.status)
+    }
+
+    @Test
+    fun avifUsesTheSameMpvdRuleAsOtherIsoBmffImages() {
+        val xmp = currentXmp(VIDEO_LENGTH, primaryMime = "image/avif", primaryPadding = 8)
+
+        val result = detectIsoBmffImage(xmp, "image/avif", mpvdSize = VIDEO_LENGTH + 8)
+
+        assertEquals(MotionPhotoStatus.MOTION, result.status)
+    }
+
+    @Test
+    fun heicOrAvifWithoutEightBytePrimaryPaddingIsUnknown() {
+        val xmp = currentXmp(VIDEO_LENGTH, primaryMime = "image/heic", primaryPadding = null)
+
+        assertEquals(
+            MotionPhotoStatus.UNKNOWN,
+            detectIsoBmffImage(xmp, "image/heic", VIDEO_LENGTH + 8).status,
+        )
+    }
+
+    @Test
+    fun malformedOrEntityBearingXmpIsUnknownWithoutExternalResolution() {
+        val malformed = "<x:xmpmeta><rdf:Description>".encodeToByteArray()
+        val entityBearing = """
+            <!DOCTYPE x [<!ENTITY external SYSTEM "file:///not-read">]>
+            <x>&external;</x>
         """.trimIndent().encodeToByteArray()
 
-        val result = MotionPhotoDetector.detect(xmp, 10_000L) { _, _ -> isoBmffSignature() }
-
-        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(
+            MotionPhotoStatus.UNKNOWN,
+            MotionPhotoDetector.detect(malformed, "image/jpeg", FILE_SIZE) { _, _ -> null }.status,
+        )
+        assertEquals(
+            MotionPhotoStatus.UNKNOWN,
+            MotionPhotoDetector.detect(entityBearing, "image/jpeg", FILE_SIZE) { _, _ -> null }.status,
+        )
     }
 
     @Test
     fun imageWithoutMotionMetadataIsNotMotionPhoto() {
-        val result = MotionPhotoDetector.detect(
-            xmp = "<rdf:Description />".encodeToByteArray(),
-            fileSizeBytes = 1_000L,
-            readAt = { _, _ -> error("must not read file body") },
-        )
+        val xmp = xmpDocument(descriptionAttributes = "", directory = "")
+
+        val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
+            error("No motion metadata must not trigger a file-body probe")
+        }
 
         assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
     }
 
-    private fun currentXmp(videoLength: Long) = """
-        <x:xmpmeta>
-          <rdf:Description Camera:MotionPhoto="1" Camera:MotionPhotoVersion="1" />
-          <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$videoLength" />
+    private fun detectJpeg(xmp: ByteArray): MotionPhotoResult = MotionPhotoDetector.detect(
+        xmp = xmp,
+        fileMimeType = "image/jpeg",
+        fileSizeBytes = FILE_SIZE,
+        readAt = { offset, _ ->
+            when (offset) {
+                0L -> jpegSignature()
+                VIDEO_START -> isoBmffFileTypeBox()
+                else -> null
+            }
+        },
+    )
+
+    private fun detectIsoBmffImage(
+        xmp: ByteArray,
+        mime: String,
+        mpvdSize: Long,
+    ): MotionPhotoResult = MotionPhotoDetector.detect(
+        xmp = xmp,
+        fileMimeType = mime,
+        fileSizeBytes = FILE_SIZE,
+        readAt = { offset, _ ->
+            when (offset) {
+                0L -> isoBmffFileTypeBox()
+                VIDEO_START - 8 -> boxHeader(mpvdSize, "mpvd")
+                VIDEO_START -> isoBmffFileTypeBox()
+                else -> null
+            }
+        },
+    )
+
+    private fun currentXmp(
+        videoLength: Long,
+        primaryMime: String = "image/jpeg",
+        primaryPadding: Long? = null,
+        itemXml: String = primaryItem(primaryMime, primaryPadding) + motionItem(videoLength),
+    ): ByteArray = xmpDocument(
+        descriptionAttributes = "Camera:MotionPhoto=\"1\" Camera:MotionPhotoVersion=\"1\"",
+        directory = """
+            <Container:Directory>
+              <rdf:Seq>$itemXml</rdf:Seq>
+            </Container:Directory>
+        """.trimIndent(),
+    )
+
+    private fun xmpDocument(descriptionAttributes: String, directory: String): ByteArray = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"
+            xmlns:rdf="$RDF_NS"
+            xmlns:Camera="$CAMERA_NS"
+            xmlns:Container="$CONTAINER_NS"
+            xmlns:Item="$ITEM_NS">
+          <rdf:RDF>
+            <rdf:Description $descriptionAttributes>
+              $directory
+            </rdf:Description>
+          </rdf:RDF>
         </x:xmpmeta>
     """.trimIndent().encodeToByteArray()
 
-    private fun isoBmffSignature() = byteArrayOf(
-        0, 0, 0, 24,
-        'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
-        'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
-    )
+    companion object {
+        private const val FILE_SIZE = 10_000L
+        private const val VIDEO_LENGTH = 4_096L
+        private const val VIDEO_START = FILE_SIZE - VIDEO_LENGTH
+        private const val RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        private const val CAMERA_NS = "http://ns.google.com/photos/1.0/camera/"
+        private const val CONTAINER_NS = "http://ns.google.com/photos/1.0/container/"
+        private const val ITEM_NS = "http://ns.google.com/photos/1.0/container/item/"
+    }
 }
+
+private fun primaryItem(mime: String, padding: Long? = null): String = """
+    <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="$mime" Item:Semantic="Primary" Item:Length="0"${padding?.let { " Item:Padding=\"$it\"" }.orEmpty()} />
+    </rdf:li>
+""".trimIndent()
+
+private fun motionItem(length: Long): String = """
+    <rdf:li rdf:parseType="Resource">
+      <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$length" />
+    </rdf:li>
+""".trimIndent()
+
+private fun jpegSignature() = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
+
+private fun isoBmffFileTypeBox() = byteArrayOf(
+    0, 0, 0, 24,
+    'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+    'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+    0, 0, 0, 0,
+    'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), '2'.code.toByte(),
+    'm'.code.toByte(), 'p'.code.toByte(), '4'.code.toByte(), '1'.code.toByte(),
+)
+
+private fun boxHeader(size: Long, type: String) = byteArrayOf(
+    ((size ushr 24) and 0xff).toByte(),
+    ((size ushr 16) and 0xff).toByte(),
+    ((size ushr 8) and 0xff).toByte(),
+    (size and 0xff).toByte(),
+    type[0].code.toByte(),
+    type[1].code.toByte(),
+    type[2].code.toByte(),
+    type[3].code.toByte(),
+)

@@ -52,6 +52,7 @@ class AndroidPhotoContentAnalyzer(
                 val xmp = exif.getAttributeBytes(ExifInterface.TAG_XMP)
                 val motionResult = MotionPhotoDetector.detect(
                     xmp = xmp,
+                    fileMimeType = photo.mimeType,
                     fileSizeBytes = photo.sizeBytes,
                     readAt = { offset, count ->
                         readAt(parcelFileDescriptor.fileDescriptor, offset, count)
