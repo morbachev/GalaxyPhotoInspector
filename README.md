@@ -20,6 +20,13 @@ Samsung Galaxy内の写真をMediaStore、EXIF、Motion Photoメタデータか�
 - 元の写真をアプリ専用領域へ複製しない。
 - 再生成可能な解析結果やサムネイルは、バックアップ対象外のローカルキャッシュとして扱う。
 
+### バックアップと転送
+
+- Manifestでは `allowBackup=false` を明示し、cloud backup、Android端末間転送、旧形式のfull backupについて全アプリデータ領域を除外する。
+- API 36.1以降のcross-platform transferはopt-in機能のため、`cross-platform-transfer` を宣言しない。対応するiOSアプリがないので、架空のbundle IDやteam IDも設定しない。
+- 将来、再生成可能な解析キャッシュを追加する場合は `noBackupFilesDir` または `cacheDir` だけに保存する。写真本体はアプリ内部へ保存しない。
+- Android公式仕様上、一部メーカーの端末間移行は `allowBackup=false` だけでは停止できない場合がある。このためXMLでも全領域を除外するが、Samsung独自移行機能の最終挙動は実機確認事項とする。
+
 ## 開発方針
 
 - `MainActivity`はCompose UIのホストに限定し、写真取得・解析処理を直接実装しない。
@@ -35,3 +42,8 @@ Samsung Galaxy内の写真をMediaStore、EXIF、Motion Photoメタデータか�
 - バックグラウンドで一覧とサムネイルを読み込み、権限変更や読み込み失敗を画面状態として扱う。
 
 EXIF詳細解析、Motion Photo解析、集計・可視化、写真詳細画面は未実装です。
+
+## ビルド種別
+
+- `debug` は開発・テスト用で、debuggableかつローカルのAndroid debug鍵で署名される。
+- `release` はGalaxyへ入れる最終候補で、debuggableではない。署名情報はリポジトリに置かないため、署名環境を別途用意しない限り `app-release-unsigned.apk` が生成される。

@@ -1,40 +1,177 @@
 package com.morbee.galaxyphotoinspector
 
+import android.content.pm.ApplicationInfo
+import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
+import androidx.annotation.XmlRes
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.xmlpull.v1.XmlPullParser
 
 @RunWith(AndroidJUnit4::class)
 class AppPolicyInstrumentedTest {
+    private val appContext
+        get() = InstrumentationRegistry.getInstrumentation().targetContext
+
     @Test
     fun packageNameIsCorrect() {
-        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-
         assertEquals("com.morbee.galaxyphotoinspector", appContext.packageName)
     }
 
     @Test
-    fun appDoesNotRequestNetworkPermissions() {
-        val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        val packageInfo = appContext.packageManager.getPackageInfo(
-            appContext.packageName,
-            PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
-        )
-        val forbiddenPermissions = setOf(
-            "android.permission.INTERNET",
-            "android.permission.ACCESS_NETWORK_STATE",
-            "android.permission.CHANGE_NETWORK_STATE",
-            "android.permission.ACCESS_WIFI_STATE",
-            "android.permission.CHANGE_WIFI_STATE",
-            "android.permission.NEARBY_WIFI_DEVICES",
-        )
+    fun requestedPermissionsMatchAllowList() {
+        val requestedPermissions = packageInfo().requestedPermissions.orEmpty().toSet()
 
+        assertTrue(requestedPermissions.containsAll(REQUIRED_PHOTO_PERMISSIONS))
         assertTrue(
-            packageInfo.requestedPermissions.orEmpty().none(forbiddenPermissions::contains)
+            "Unexpected permissions: ${(requestedPermissions - ALLOWED_PERMISSIONS).sorted()}",
+            requestedPermissions.all(ALLOWED_PERMISSIONS::contains),
+        )
+    }
+
+    @Test
+    fun onlyMainActivityIsExportedAndForbiddenComponentsAreAbsent() {
+        val components = packageInfo().allComponents()
+        val forbiddenComponents = components.filter { component ->
+            component.name in FORBIDDEN_COMPONENTS || component.name.endsWith("FileProvider")
+        }
+
+        assertTrue("Forbidden components: $forbiddenComponents", forbiddenComponents.isEmpty())
+        assertEquals(
+            setOf("com.morbee.galaxyphotoinspector.MainActivity"),
+            components.filter(Component::exported).map(Component::name).toSet(),
+        )
+    }
+
+    @Test
+    fun emojiCompatInitializerIsAbsent() {
+        val providerMetadataNames = packageInfo().providers.orEmpty()
+            .flatMap { provider -> provider.metaData?.keySet().orEmpty() }
+
+        assertFalse("androidx.emoji2.text.EmojiCompatInitializer" in providerMetadataNames)
+    }
+
+    @Test
+    fun backupAndEveryTransferPathAreDisabled() {
+        val applicationInfo = appContext.applicationInfo
+        assertEquals(0, applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+
+        val extractionRules = readRules(R.xml.data_extraction_rules)
+        assertFalse(extractionRules.any { it.element == "include" })
+        assertFalse(extractionRules.any { it.section == "cross-platform-transfer" })
+        assertEquals(EXPECTED_EXCLUSIONS, extractionRules.exclusionsFor("cloud-backup"))
+        assertEquals(EXPECTED_EXCLUSIONS, extractionRules.exclusionsFor("device-transfer"))
+
+        val legacyRules = readRules(R.xml.backup_rules)
+        assertFalse(legacyRules.any { it.element == "include" })
+        assertEquals(EXPECTED_EXCLUSIONS, legacyRules.exclusionsFor("full-backup-content"))
+    }
+
+    private fun packageInfo() = appContext.packageManager.getPackageInfo(
+        appContext.packageName,
+        PackageManager.PackageInfoFlags.of(PACKAGE_INFO_FLAGS),
+    )
+
+    private fun android.content.pm.PackageInfo.allComponents(): List<Component> = buildList {
+        activities.orEmpty().forEach { add(it.asComponent("activity")) }
+        services.orEmpty().forEach { add(it.asComponent("service")) }
+        receivers.orEmpty().forEach { add(it.asComponent("receiver")) }
+        providers.orEmpty().forEach { add(it.asComponent("provider")) }
+    }
+
+    private fun ComponentInfo.asComponent(type: String) = Component(
+        type = type,
+        name = name,
+        exported = exported,
+    )
+
+    private fun readRules(@XmlRes resourceId: Int): List<BackupRule> = buildList {
+        appContext.resources.getXml(resourceId).use { parser ->
+            var section: String? = null
+            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                when (parser.eventType) {
+                    XmlPullParser.START_TAG -> {
+                        if (parser.name in BACKUP_SECTIONS) section = parser.name
+                        add(
+                            BackupRule(
+                                section = section,
+                                element = parser.name,
+                                domain = parser.getAttributeValue(null, "domain"),
+                                path = parser.getAttributeValue(null, "path"),
+                            )
+                        )
+                    }
+
+                    XmlPullParser.END_TAG -> if (parser.name == section) section = null
+                }
+                parser.next()
+            }
+        }
+    }
+
+    private fun List<BackupRule>.exclusionsFor(section: String): Set<Pair<String, String>> =
+        filter { it.section == section && it.element == "exclude" }
+            .mapNotNull { rule ->
+                val domain = rule.domain ?: return@mapNotNull null
+                val path = rule.path ?: return@mapNotNull null
+                domain to path
+            }
+            .toSet()
+
+    private data class Component(
+        val type: String,
+        val name: String,
+        val exported: Boolean,
+    )
+
+    private data class BackupRule(
+        val section: String?,
+        val element: String,
+        val domain: String?,
+        val path: String?,
+    )
+
+    companion object {
+        private const val PACKAGE_INFO_FLAGS =
+            PackageManager.GET_PERMISSIONS.toLong() or
+                PackageManager.GET_ACTIVITIES.toLong() or
+                PackageManager.GET_SERVICES.toLong() or
+                PackageManager.GET_RECEIVERS.toLong() or
+                PackageManager.GET_PROVIDERS.toLong() or
+                PackageManager.GET_META_DATA.toLong()
+
+        private val REQUIRED_PHOTO_PERMISSIONS = setOf(
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        )
+        private val ALLOWED_PERMISSIONS = REQUIRED_PHOTO_PERMISSIONS +
+            "com.morbee.galaxyphotoinspector.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        private val FORBIDDEN_COMPONENTS = setOf(
+            "androidx.compose.ui.tooling.PreviewActivity",
+            "androidx.activity.ComponentActivity",
+            "androidx.profileinstaller.ProfileInstallReceiver",
+        )
+        private val BACKUP_SECTIONS = setOf(
+            "cloud-backup",
+            "device-transfer",
+            "cross-platform-transfer",
+            "full-backup-content",
+        )
+        private val EXPECTED_EXCLUSIONS = setOf(
+            "root" to ".",
+            "file" to ".",
+            "database" to ".",
+            "sharedpref" to ".",
+            "external" to ".",
+            "device_root" to ".",
+            "device_file" to ".",
+            "device_database" to ".",
+            "device_sharedpref" to ".",
         )
     }
 }

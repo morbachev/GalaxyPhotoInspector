@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!--
+        Cross-platform transfer is opt-in on API 36.1+. It is intentionally not
+        configured because this local-only app has no corresponding iOS app.
+    -->
     <cloud-backup>
         <exclude domain="root" path="." />
         <exclude domain="file" path="." />

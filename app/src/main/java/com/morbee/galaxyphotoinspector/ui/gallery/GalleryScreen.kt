@@ -30,17 +30,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -50,8 +54,6 @@ import com.morbee.galaxyphotoinspector.data.permission.AndroidPhotoAccessProvide
 import com.morbee.galaxyphotoinspector.domain.model.PhotoAccess
 import com.morbee.galaxyphotoinspector.domain.model.PhotoSummary
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 fun GalleryRoute(
@@ -59,22 +61,28 @@ fun GalleryRoute(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val refreshCoordinator = remember { PermissionRefreshCoordinator() }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        refreshCoordinator.onPermissionResult()
         viewModel.refresh()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        viewModel.refresh()
+        if (refreshCoordinator.shouldRefreshOnResume()) {
+            viewModel.refresh()
+        }
     }
 
     GalleryScreen(
         uiState = uiState,
         onRequestPhotoAccess = {
+            refreshCoordinator.onPermissionRequestStarted()
             permissionLauncher.launch(AndroidPhotoAccessProvider.requiredPermissions)
         },
         onRetry = viewModel::refresh,
+        onPhotoAccessChanged = viewModel::onPhotoAccessFailure,
         modifier = modifier,
     )
 }
@@ -86,6 +94,7 @@ fun GalleryScreen(
     onRequestPhotoAccess: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    onPhotoAccessChanged: () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -109,6 +118,7 @@ fun GalleryScreen(
             uiState = uiState,
             onRequestPhotoAccess = onRequestPhotoAccess,
             onRetry = onRetry,
+            onPhotoAccessChanged = onPhotoAccessChanged,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -121,6 +131,7 @@ private fun GalleryContent(
     uiState: GalleryUiState,
     onRequestPhotoAccess: () -> Unit,
     onRetry: () -> Unit,
+    onPhotoAccessChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -180,6 +191,7 @@ private fun GalleryContent(
                 } else {
                     PhotoGrid(
                         photos = uiState.photos,
+                        onPhotoAccessChanged = onPhotoAccessChanged,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -228,6 +240,7 @@ private fun PartialAccessBanner(
 @Composable
 private fun PhotoGrid(
     photos: List<PhotoSummary>,
+    onPhotoAccessChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyVerticalGrid(
@@ -241,7 +254,10 @@ private fun PhotoGrid(
             items = photos,
             key = PhotoSummary::id,
         ) { photo ->
-            PhotoCard(photo = photo)
+            PhotoCard(
+                photo = photo,
+                onPhotoAccessChanged = onPhotoAccessChanged,
+            )
         }
     }
 }
@@ -249,6 +265,7 @@ private fun PhotoGrid(
 @Composable
 private fun PhotoCard(
     photo: PhotoSummary,
+    onPhotoAccessChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -260,6 +277,7 @@ private fun PhotoCard(
         Box(modifier = Modifier.fillMaxSize()) {
             PhotoThumbnail(
                 photo = photo,
+                onPhotoAccessChanged = onPhotoAccessChanged,
                 modifier = Modifier.fillMaxSize(),
             )
             Text(
@@ -281,39 +299,74 @@ private fun PhotoCard(
 @Composable
 private fun PhotoThumbnail(
     photo: PhotoSummary,
+    onPhotoAccessChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val contentResolver = LocalContext.current.contentResolver
-    val imageBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
+    val thumbnailLoader = remember(contentResolver) {
+        ContentResolverThumbnailLoader(contentResolver)
+    }
+    var measuredSize by remember(photo.uri) { mutableStateOf(IntSize.Zero) }
+    val requestSize = measuredSize.toThumbnailRequestSize()
+    val thumbnailState by produceState<ThumbnailState>(
+        initialValue = ThumbnailState.Loading,
         key1 = photo.uri,
+        key2 = requestSize,
     ) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                contentResolver.loadThumbnail(photo.uri, Size(360, 360), null).asImageBitmap()
-            }.getOrNull()
+        if (requestSize == null) return@produceState
+        value = when (val result = loadThumbnailResult { thumbnailLoader.load(photo.uri, requestSize) }) {
+            is ThumbnailLoadResult.Loaded -> ThumbnailState.Loaded(result.value)
+            ThumbnailLoadResult.PermissionChanged -> {
+                onPhotoAccessChanged()
+                ThumbnailState.Unavailable
+            }
+            ThumbnailLoadResult.Unavailable -> ThumbnailState.Unavailable
         }
     }
+    val measuredModifier = modifier.onSizeChanged { measuredSize = it }
 
-    if (imageBitmap == null) {
-        Box(
-            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.thumbnail_unavailable),
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-    } else {
-        Image(
-            bitmap = requireNotNull(imageBitmap),
+    when (val state = thumbnailState) {
+        is ThumbnailState.Loaded -> Image(
+            bitmap = state.bitmap,
             contentDescription = photo.displayName,
-            modifier = modifier,
+            modifier = measuredModifier,
             contentScale = ContentScale.Crop,
         )
+
+        ThumbnailState.Loading,
+        ThumbnailState.Unavailable -> {
+            Box(
+                modifier = measuredModifier.background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state == ThumbnailState.Unavailable) {
+                    Text(
+                        text = stringResource(R.string.thumbnail_unavailable),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
     }
 }
+
+private sealed interface ThumbnailState {
+    data object Loading : ThumbnailState
+
+    data object Unavailable : ThumbnailState
+
+    data class Loaded(val bitmap: ImageBitmap) : ThumbnailState
+}
+
+private fun IntSize.toThumbnailRequestSize(): Size? {
+    if (width <= 0 || height <= 0) return null
+    return Size(
+        width.coerceAtMost(MAX_THUMBNAIL_EDGE_PX),
+        height.coerceAtMost(MAX_THUMBNAIL_EDGE_PX),
+    )
+}
+
+private const val MAX_THUMBNAIL_EDGE_PX = 512
 
 @Preview(showBackground = true)
 @Composable

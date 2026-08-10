@@ -1,47 +1,202 @@
 import com.android.build.api.artifact.SingleArtifact
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.TaskAction
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import java.io.File
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
 
 abstract class VerifyOfflineManifestTask : DefaultTask() {
     @get:InputFile
     abstract val mergedManifest: RegularFileProperty
 
+    @get:InputFile
+    abstract val dataExtractionRules: RegularFileProperty
+
+    @get:InputFile
+    abstract val legacyBackupRules: RegularFileProperty
+
+    @get:Input
+    abstract val requireNonDebuggable: Property<Boolean>
+
     @TaskAction
     fun verify() {
-        val androidPermissionNamespace = "http://schemas.android.com/apk/res/android"
-        val forbiddenPermissions = setOf(
-            "android.permission.INTERNET",
-            "android.permission.ACCESS_NETWORK_STATE",
-            "android.permission.CHANGE_NETWORK_STATE",
-            "android.permission.ACCESS_WIFI_STATE",
-            "android.permission.CHANGE_WIFI_STATE",
-            "android.permission.NEARBY_WIFI_DEVICES",
+        val allowedPermissions = setOf(
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "com.morbee.galaxyphotoinspector.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
-        val document = javax.xml.parsers.DocumentBuilderFactory.newInstance()
-            .apply {
-                isNamespaceAware = true
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-                setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD, "")
-                setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
-            }
-            .newDocumentBuilder()
-            .parse(mergedManifest.get().asFile)
+        val requiredPermissions = setOf(
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        )
+        val document = parseXml(mergedManifest.get().asFile)
         val permissionNodes = document.getElementsByTagName("uses-permission")
         val declaredPermissions = buildSet {
             for (index in 0 until permissionNodes.length) {
                 val permission = permissionNodes.item(index).attributes
-                    ?.getNamedItemNS(androidPermissionNamespace, "name")
+                    ?.getNamedItemNS(ANDROID_NAMESPACE, "name")
                     ?.nodeValue
                 if (permission != null) add(permission)
             }
         }
-        val violations = declaredPermissions.intersect(forbiddenPermissions)
+        val unknownPermissions = declaredPermissions - allowedPermissions
+        val missingPermissions = requiredPermissions - declaredPermissions
 
-        check(violations.isEmpty()) {
-            "Offline policy violation: merged manifest contains ${violations.sorted().joinToString()}"
+        check(unknownPermissions.isEmpty()) {
+            "Permission allow-list violation: ${unknownPermissions.sorted().joinToString()}"
         }
+        check(missingPermissions.isEmpty()) {
+            "Required photo permissions are missing: ${missingPermissions.sorted().joinToString()}"
+        }
+
+        verifyComponents(document)
+        verifyApplicationPolicy(document)
+        verifyBackupRules()
+    }
+
+    private fun verifyComponents(document: Document) {
+        val allowedExportedComponents = setOf("com.morbee.galaxyphotoinspector.MainActivity")
+        val forbiddenComponents = setOf(
+            "androidx.compose.ui.tooling.PreviewActivity",
+            "androidx.activity.ComponentActivity",
+            "androidx.profileinstaller.ProfileInstallReceiver",
+        )
+        val componentTags = listOf("activity", "activity-alias", "service", "receiver", "provider")
+        val components = componentTags.flatMap { tag ->
+            val nodes = document.getElementsByTagName(tag)
+            buildList {
+                for (index in 0 until nodes.length) {
+                    val element = nodes.item(index) as Element
+                    val name = element.getAttributeNS(ANDROID_NAMESPACE, "name")
+                    val exported = element.getAttributeNS(ANDROID_NAMESPACE, "exported") == "true"
+                    add(Component(tag = tag, name = name, exported = exported))
+                }
+            }
+        }
+
+        val forbiddenPresent = components
+            .filter { it.name in forbiddenComponents || it.name.endsWith("FileProvider") }
+            .map(Component::name)
+            .toSet()
+        check(forbiddenPresent.isEmpty()) {
+            "Forbidden component present: ${forbiddenPresent.sorted().joinToString()}"
+        }
+
+        val exportedComponents = components.filter(Component::exported).map(Component::name).toSet()
+        check(exportedComponents == allowedExportedComponents) {
+            "Exported component allow-list violation. Found: ${exportedComponents.sorted().joinToString()}"
+        }
+
+        val initializerNodes = document.getElementsByTagName("meta-data")
+        val initializerNames = buildSet {
+            for (index in 0 until initializerNodes.length) {
+                val name = initializerNodes.item(index).attributes
+                    ?.getNamedItemNS(ANDROID_NAMESPACE, "name")
+                    ?.nodeValue
+                if (name != null) add(name)
+            }
+        }
+        check("androidx.emoji2.text.EmojiCompatInitializer" !in initializerNames) {
+            "EmojiCompatInitializer must not be present in the merged manifest."
+        }
+    }
+
+    private fun verifyApplicationPolicy(document: Document) {
+        val application = document.getElementsByTagName("application").item(0) as Element
+        check(application.getAttributeNS(ANDROID_NAMESPACE, "allowBackup") == "false") {
+            "android:allowBackup must be false."
+        }
+        check(application.getAttributeNS(ANDROID_NAMESPACE, "dataExtractionRules") == "@xml/data_extraction_rules") {
+            "android:dataExtractionRules must reference @xml/data_extraction_rules."
+        }
+        check(application.getAttributeNS(ANDROID_NAMESPACE, "fullBackupContent") == "@xml/backup_rules") {
+            "android:fullBackupContent must reference @xml/backup_rules."
+        }
+        check(application.getAttributeNS(ANDROID_NAMESPACE, "usesCleartextTraffic") == "false") {
+            "android:usesCleartextTraffic must be false."
+        }
+        if (requireNonDebuggable.get()) {
+            check(application.getAttributeNS(ANDROID_NAMESPACE, "debuggable") != "true") {
+                "The final candidate variant must not be debuggable."
+            }
+        }
+    }
+
+    private fun verifyBackupRules() {
+        val dataExtractionDocument = parseXml(dataExtractionRules.get().asFile)
+        check(dataExtractionDocument.documentElement.tagName == "data-extraction-rules")
+        check(dataExtractionDocument.getElementsByTagName("include").length == 0) {
+            "Data extraction rules must not include app data."
+        }
+        check(dataExtractionDocument.getElementsByTagName("cross-platform-transfer").length == 0) {
+            "Cross-platform transfer must remain unconfigured."
+        }
+        verifyAllDomainsExcluded(dataExtractionDocument, "cloud-backup")
+        verifyAllDomainsExcluded(dataExtractionDocument, "device-transfer")
+
+        val legacyDocument = parseXml(legacyBackupRules.get().asFile)
+        check(legacyDocument.documentElement.tagName == "full-backup-content")
+        check(legacyDocument.getElementsByTagName("include").length == 0) {
+            "Legacy backup rules must not include app data."
+        }
+        verifyExclusions(legacyDocument.documentElement)
+    }
+
+    private fun verifyAllDomainsExcluded(document: Document, sectionName: String) {
+        val sections = document.getElementsByTagName(sectionName)
+        check(sections.length == 1) { "Exactly one <$sectionName> section is required." }
+        verifyExclusions(sections.item(0) as Element)
+    }
+
+    private fun verifyExclusions(parent: Element) {
+        val exclusions = parent.getElementsByTagName("exclude")
+        val actual = buildSet {
+            for (index in 0 until exclusions.length) {
+                val element = exclusions.item(index) as Element
+                add(element.getAttribute("domain") to element.getAttribute("path"))
+            }
+        }
+        val expected = BACKUP_DOMAINS.mapTo(mutableSetOf()) { it to "." }
+        check(actual == expected) {
+            "Backup exclusions must cover every app-data domain at path '.'. Found: $actual"
+        }
+    }
+
+    private fun parseXml(file: File): Document = DocumentBuilderFactory.newInstance()
+        .apply {
+            isNamespaceAware = true
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        }
+        .newDocumentBuilder()
+        .parse(file)
+
+    private data class Component(
+        val tag: String,
+        val name: String,
+        val exported: Boolean,
+    )
+
+    companion object {
+        private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
+        private val BACKUP_DOMAINS = setOf(
+            "root",
+            "file",
+            "database",
+            "sharedpref",
+            "external",
+            "device_root",
+            "device_file",
+            "device_database",
+            "device_sharedpref",
+        )
     }
 }
 
@@ -57,8 +212,11 @@ androidComponents {
             "verify${capitalizedVariantName}OfflineManifest"
         ) {
             group = "verification"
-            description = "Fails when the merged manifest contains network permissions."
+            description = "Verifies the offline, component, backup, and final-candidate policies."
             mergedManifest.set(variant.artifacts.get(SingleArtifact.MERGED_MANIFEST))
+            dataExtractionRules.set(layout.projectDirectory.file("src/main/res/xml/data_extraction_rules.xml"))
+            legacyBackupRules.set(layout.projectDirectory.file("src/main/res/xml/backup_rules.xml"))
+            requireNonDebuggable.set(variant.buildType == "release")
         }
 
         tasks.matching {
@@ -114,12 +272,13 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    compileOnly(libs.androidx.startup.runtime)
+    compileOnly(libs.androidx.profileinstaller)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
-    debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
