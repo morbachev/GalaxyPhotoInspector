@@ -13,6 +13,9 @@ data class GalleryUiState(
     val progress: AnalysisProgress? = null,
     val error: GalleryError? = null,
     val wasCancelled: Boolean = false,
+    val selectedPhotoIds: Set<String> = emptySet(),
+    val selectionLimitReached: Boolean = false,
+    val deletionOutcome: DeletionOutcome? = null,
 )
 
 enum class GalleryError {
@@ -20,4 +23,10 @@ enum class GalleryError {
     SCAN_FAILED,
     CACHE_FAILED,
     LOCAL_FOLDER_REQUIRED,
+}
+
+enum class DeletionOutcome {
+    COMPLETED,
+    CANCELLED,
+    FAILED,
 }

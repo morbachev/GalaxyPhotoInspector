@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.morbee.galaxyphotoinspector.data.cache.SQLiteAnalysisCache
+import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.data.saf.SafFolderSelectionStore
 import com.morbee.galaxyphotoinspector.data.saf.SafPhotoTreeRepository
@@ -17,6 +18,10 @@ import com.morbee.galaxyphotoinspector.ui.gallery.GalleryViewModel
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
 
 class MainActivity : ComponentActivity() {
+    private val photoDeletionCoordinator by lazy {
+        PhotoDeletionCoordinator(applicationContext)
+    }
+
     private val galleryViewModel: GalleryViewModel by viewModels {
         val selectionStore = SafFolderSelectionStore(applicationContext)
         GalleryViewModel.Factory(
@@ -38,7 +43,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             GalaxyPhotoInspectorTheme {
-                GalleryRoute(viewModel = galleryViewModel)
+                GalleryRoute(
+                    viewModel = galleryViewModel,
+                    deletionCoordinator = photoDeletionCoordinator,
+                )
             }
         }
     }

@@ -1,7 +1,10 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
+import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -12,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -30,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
+import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
+import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisPhase
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
@@ -52,17 +60,33 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun GalleryRoute(
     viewModel: GalleryViewModel,
+    deletionCoordinator: PhotoDeletionCoordinator,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val coroutineScope = rememberCoroutineScope()
+    var preparedDeletion by remember { mutableStateOf<PreparedPhotoDeletion?>(null) }
+    var deletionPreparationFailed by remember { mutableStateOf(false) }
+    var isPreparingDeletion by remember { mutableStateOf(false) }
     val folderLauncher = rememberLauncherForActivityResult(OpenDocumentTreeGrant()) { access ->
         if (access != null) viewModel.selectFolder(access)
+    }
+    val deletionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.onDeleteRequestCompleted()
+        } else {
+            viewModel.onDeleteRequestCancelled()
+        }
     }
 
     LaunchedEffect(viewModel) {
@@ -76,8 +100,67 @@ fun GalleryRoute(
         },
         onUpdate = viewModel::update,
         onCancel = viewModel::cancelAnalysis,
+        onTogglePhotoSelection = viewModel::togglePhotoSelection,
+        onClearPhotoSelection = viewModel::clearPhotoSelection,
+        onRequestDeletion = {
+            if (!isPreparingDeletion) {
+                coroutineScope.launch {
+                    isPreparingDeletion = true
+                    try {
+                        val prepared = deletionCoordinator.prepare(
+                            viewModel.selectedPhotosForDeletion()
+                        )
+                        if (prepared.deletableCount == 0) {
+                            deletionPreparationFailed = true
+                        } else {
+                            preparedDeletion = prepared
+                        }
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (_: Exception) {
+                        deletionPreparationFailed = true
+                    } finally {
+                        isPreparingDeletion = false
+                    }
+                }
+            }
+        },
+        isPreparingDeletion = isPreparingDeletion,
         modifier = modifier,
     )
+
+    preparedDeletion?.let { prepared ->
+        DeleteConfirmationDialog(
+            prepared = prepared,
+            onDismiss = { preparedDeletion = null },
+            onConfirm = {
+                val request = try {
+                    IntentSenderRequest.Builder(
+                        deletionCoordinator.createDeleteIntentSender(prepared)
+                    ).build()
+                } catch (_: Exception) {
+                    preparedDeletion = null
+                    viewModel.onDeleteRequestFailed()
+                    deletionPreparationFailed = true
+                    return@DeleteConfirmationDialog
+                }
+                preparedDeletion = null
+                deletionLauncher.launch(request)
+            },
+        )
+    }
+    if (deletionPreparationFailed) {
+        AlertDialog(
+            onDismissRequest = { deletionPreparationFailed = false },
+            title = { Text(stringResource(R.string.delete_unavailable_title)) },
+            text = { Text(stringResource(R.string.delete_unavailable_message)) },
+            confirmButton = {
+                TextButton(onClick = { deletionPreparationFailed = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,6 +170,10 @@ fun GalleryScreen(
     onSelectFolder: () -> Unit,
     onUpdate: () -> Unit,
     onCancel: () -> Unit,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onClearPhotoSelection: () -> Unit,
+    onRequestDeletion: () -> Unit,
+    isPreparingDeletion: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
@@ -136,6 +223,21 @@ fun GalleryScreen(
             if (uiState.isAnalyzing) {
                 AnalysisProgressBanner(uiState, onCancel)
             }
+            if (uiState.selectedPhotoIds.isNotEmpty()) {
+                SelectionActionBar(
+                    selectedCount = uiState.selectedPhotoIds.size,
+                    enabled = !uiState.isAnalyzing && !isPreparingDeletion,
+                    isPreparing = isPreparingDeletion,
+                    onClear = onClearPhotoSelection,
+                    onDelete = onRequestDeletion,
+                )
+            }
+            uiState.deletionOutcome?.let { outcome ->
+                DeletionOutcomeBanner(outcome)
+            }
+            if (uiState.selectionLimitReached) {
+                SafetyNotice(text = stringResource(R.string.delete_selection_limit))
+            }
             GalleryBody(
                 uiState = uiState,
                 view = view,
@@ -156,6 +258,7 @@ fun GalleryScreen(
                     view = GalleryView.DUPLICATE_DETAIL
                 },
                 onShowMore = { detailLimit += DETAIL_PAGE_SIZE },
+                onTogglePhotoSelection = onTogglePhotoSelection,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -176,6 +279,7 @@ private fun GalleryBody(
     onOpenDuplicate: (DuplicateCategory) -> Unit,
     onOpenGroup: (Int) -> Unit,
     onShowMore: () -> Unit,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
@@ -209,8 +313,20 @@ private fun GalleryBody(
             Button(onClick = onUpdate) { Text(stringResource(R.string.start_analysis)) }
         }
 
-        view == GalleryView.MOTION -> MotionPhotoScreen(uiState.snapshot, modifier)
-        view == GalleryView.COMPRESSION -> CompressionCandidateScreen(uiState.snapshot, modifier)
+        view == GalleryView.MOTION -> MotionPhotoScreen(
+            snapshot = uiState.snapshot,
+            selectedPhotoIds = uiState.selectedPhotoIds,
+            selectionEnabled = !uiState.isAnalyzing,
+            onTogglePhotoSelection = onTogglePhotoSelection,
+            modifier = modifier,
+        )
+        view == GalleryView.COMPRESSION -> CompressionCandidateScreen(
+            snapshot = uiState.snapshot,
+            selectedPhotoIds = uiState.selectedPhotoIds,
+            selectionEnabled = !uiState.isAnalyzing,
+            onTogglePhotoSelection = onTogglePhotoSelection,
+            modifier = modifier,
+        )
         view == GalleryView.DUPLICATE_GROUPS -> DuplicateGroupScreen(
             groups = uiState.snapshot.duplicates.groups(duplicateCategory),
             onOpenGroup = onOpenGroup,
@@ -222,6 +338,9 @@ private fun GalleryBody(
                 .getOrNull(selectedGroupIndex),
             limit = detailLimit,
             onShowMore = onShowMore,
+            selectedPhotoIds = uiState.selectedPhotoIds,
+            selectionEnabled = !uiState.isAnalyzing,
+            onTogglePhotoSelection = onTogglePhotoSelection,
             modifier = modifier,
         )
     }
@@ -302,7 +421,13 @@ private fun OverviewScreen(
 }
 
 @Composable
-private fun MotionPhotoScreen(snapshot: AnalysisSnapshot, modifier: Modifier = Modifier) {
+private fun MotionPhotoScreen(
+    snapshot: AnalysisSnapshot,
+    selectedPhotoIds: Set<String>,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var motionOnly by rememberSaveable { mutableStateOf(true) }
     val photos by produceState(
         initialValue = emptyList(),
@@ -346,7 +471,12 @@ private fun MotionPhotoScreen(snapshot: AnalysisSnapshot, modifier: Modifier = M
             item { EmptyListText() }
         } else {
             items(photos, key = PhotoMetadata::documentId) { photo ->
-                MotionPhotoCard(photo)
+                MotionPhotoCard(
+                    photo = photo,
+                    selected = photo.documentId in selectedPhotoIds,
+                    selectionEnabled = selectionEnabled,
+                    onTogglePhotoSelection = onTogglePhotoSelection,
+                )
             }
         }
     }
@@ -355,6 +485,9 @@ private fun MotionPhotoScreen(snapshot: AnalysisSnapshot, modifier: Modifier = M
 @Composable
 private fun CompressionCandidateScreen(
     snapshot: AnalysisSnapshot,
+    selectedPhotoIds: Set<String>,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var includeOther by rememberSaveable { mutableStateOf(true) }
@@ -414,7 +547,12 @@ private fun CompressionCandidateScreen(
             item { EmptyListText() }
         } else {
             items(photos, key = PhotoMetadata::documentId) { photo ->
-                CompressionCandidateCard(photo)
+                CompressionCandidateCard(
+                    photo = photo,
+                    selected = photo.documentId in selectedPhotoIds,
+                    selectionEnabled = selectionEnabled,
+                    onTogglePhotoSelection = onTogglePhotoSelection,
+                )
             }
         }
     }
@@ -471,6 +609,9 @@ private fun DuplicateDetailScreen(
     group: DuplicateCandidateGroup?,
     limit: Int,
     onShowMore: () -> Unit,
+    selectedPhotoIds: Set<String>,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (group == null) {
@@ -490,7 +631,12 @@ private fun DuplicateDetailScreen(
             )
         }
         items(visibleFiles, key = PhotoMetadata::documentId) { photo ->
-            BasicPhotoCard(photo)
+            BasicPhotoCard(
+                photo = photo,
+                selected = photo.documentId in selectedPhotoIds,
+                selectionEnabled = selectionEnabled,
+                onTogglePhotoSelection = onTogglePhotoSelection,
+            )
         }
         if (visibleFiles.size < group.files.size) {
             item {
@@ -502,6 +648,100 @@ private fun DuplicateDetailScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DeleteConfirmationDialog(
+    prepared: PreparedPhotoDeletion,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.delete_confirmation_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(
+                        R.string.delete_confirmation_counts,
+                        prepared.selectedCount,
+                        prepared.deletableCount,
+                        prepared.unavailableCount,
+                    )
+                )
+                Text(stringResource(R.string.delete_confirmation_warning))
+                if (prepared.unavailableCount > 0) {
+                    Text(stringResource(R.string.delete_unavailable_items_notice))
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.open_os_delete_confirmation))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun SelectionActionBar(
+    selectedCount: Int,
+    enabled: Boolean,
+    isPreparing: Boolean,
+    onClear: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.selected_photo_count, selectedCount),
+                modifier = Modifier.weight(1f),
+                fontWeight = FontWeight.Bold,
+            )
+            TextButton(onClick = onClear, enabled = enabled) {
+                Text(stringResource(R.string.clear_selection))
+            }
+            Button(onClick = onDelete, enabled = enabled) {
+                Text(
+                    if (isPreparing) {
+                        stringResource(R.string.preparing_delete_request)
+                    } else {
+                        stringResource(R.string.delete_selected_photos)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletionOutcomeBanner(outcome: DeletionOutcome) {
+    val message = when (outcome) {
+        DeletionOutcome.COMPLETED -> stringResource(R.string.delete_completed_refreshing)
+        DeletionOutcome.CANCELLED -> stringResource(R.string.delete_cancelled)
+        DeletionOutcome.FAILED -> stringResource(R.string.delete_request_failed)
+    }
+    SafetyNotice(message)
+}
+
+@Composable
+private fun SafetyNotice(text: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Text(text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
     }
 }
 
@@ -650,7 +890,13 @@ private fun DuplicateSummaryCard(
 }
 
 @Composable
-private fun MotionPhotoCard(photo: PhotoMetadata) = StatusCard {
+private fun MotionPhotoCard(
+    photo: PhotoMetadata,
+    selected: Boolean,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+) = StatusCard {
+    PhotoSelectionControl(photo, selected, selectionEnabled, onTogglePhotoSelection)
     Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
     Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
     MetadataLine(stringResource(R.string.motion_status), photo.motionPhotoStatus.displayName())
@@ -660,7 +906,13 @@ private fun MotionPhotoCard(photo: PhotoMetadata) = StatusCard {
 }
 
 @Composable
-private fun CompressionCandidateCard(photo: PhotoMetadata) = StatusCard {
+private fun CompressionCandidateCard(
+    photo: PhotoMetadata,
+    selected: Boolean,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+) = StatusCard {
+    PhotoSelectionControl(photo, selected, selectionEnabled, onTogglePhotoSelection)
     Text(stringResource(R.string.compression_candidate_badge), fontWeight = FontWeight.Bold)
     Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
     MetadataLine(stringResource(R.string.file_size), formatFileSize(photo.sizeBytes))
@@ -673,10 +925,33 @@ private fun CompressionCandidateCard(photo: PhotoMetadata) = StatusCard {
 }
 
 @Composable
-private fun BasicPhotoCard(photo: PhotoMetadata) = StatusCard {
+private fun BasicPhotoCard(
+    photo: PhotoMetadata,
+    selected: Boolean,
+    selectionEnabled: Boolean,
+    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+) = StatusCard {
+    PhotoSelectionControl(photo, selected, selectionEnabled, onTogglePhotoSelection)
     Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
     Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
     Text(formatFileSize(photo.sizeBytes))
+}
+
+@Composable
+private fun PhotoSelectionControl(
+    photo: PhotoMetadata,
+    selected: Boolean,
+    enabled: Boolean,
+    onToggle: (PhotoMetadata) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = selected,
+            onCheckedChange = { onToggle(photo) },
+            enabled = enabled,
+        )
+        Text(stringResource(R.string.select_for_deletion))
+    }
 }
 
 @Composable

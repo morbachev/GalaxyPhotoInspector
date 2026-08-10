@@ -175,6 +175,48 @@ class GalleryViewModelTest {
         assertEquals(GalleryError.ACCESS_LOST, viewModel.uiState.value.error)
     }
 
+    @Test
+    fun deletionSelectionContainsOnlyPhotosExplicitlyCheckedByUser() = runTest {
+        setMainDispatcher()
+        val first = photo("first")
+        val second = photo("second")
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection() },
+            cache = InMemoryAnalysisCache(inspection(photos = listOf(first, second))),
+            store = FakeFolderSelectionStore(ACCESS),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+
+        viewModel.togglePhotoSelection(second)
+
+        assertEquals(setOf(second.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(listOf(second), viewModel.selectedPhotosForDeletion())
+
+        viewModel.togglePhotoSelection(second)
+        assertTrue(viewModel.selectedPhotosForDeletion().isEmpty())
+    }
+
+    @Test
+    fun startingAnAnalysisClearsStaleDeletionSelection() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection() },
+            cache = InMemoryAnalysisCache(inspection(photos = listOf(selected))),
+            store = FakeFolderSelectionStore(ACCESS),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(selected)
+
+        viewModel.update()
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.selectedPhotoIds.isEmpty())
+        assertTrue(viewModel.selectedPhotosForDeletion().isEmpty())
+    }
+
     private fun TestScope.viewModel(
         repository: PhotoTreeRepository,
         cache: InMemoryAnalysisCache,

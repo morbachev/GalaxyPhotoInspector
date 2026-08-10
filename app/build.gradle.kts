@@ -209,17 +209,22 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
             "contentResolver.insert(",
             "contentResolver.update(",
             "contentResolver.delete(",
+            "File.delete(",
+            "Files.delete(",
             "ExifInterface.saveAttributes",
             "Intent.ACTION_SEND",
             "Intent.ACTION_SEND_MULTIPLE",
-            "MediaStore.",
+            "getInstalledApplications(",
+            "getInstalledPackages(",
             "java.net.",
             "android.webkit.WebView",
             "okhttp3.",
             "retrofit2.",
         )
-        val violations = sourceDirectory.get().asFile.walkTopDown()
+        val sourceFiles = sourceDirectory.get().asFile.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
+            .toList()
+        val violations = sourceFiles.asSequence()
             .flatMap { file ->
                 val text = file.readText()
                 forbiddenTokens.asSequence()
@@ -230,6 +235,35 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         check(violations.isEmpty()) {
             "Photo safety source policy violation:\n${violations.joinToString("\n")}"
         }
+
+        val deletionFile = "src/main/java/com/morbee/galaxyphotoinspector/data/deletion/PhotoDeletionCoordinator.kt"
+        val allowedMediaStoreMembers = setOf("getMediaUri", "createDeleteRequest", "AUTHORITY")
+        val mediaStoreUsages = sourceFiles.flatMap { file ->
+            val path = "src/main/java/" +
+                file.relativeTo(sourceDirectory.get().asFile).invariantSeparatorsPath
+            MEDIA_STORE_MEMBER.findAll(file.readText()).map { match ->
+                MediaStoreUsage(path, match.groupValues[1])
+            }.toList()
+        }
+        val unexpectedMediaStoreUsages = mediaStoreUsages.filter { usage ->
+            usage.path != deletionFile || usage.member !in allowedMediaStoreMembers
+        }
+        check(unexpectedMediaStoreUsages.isEmpty()) {
+            "MediaStore is isolated to the OS-confirmed deletion coordinator: " +
+                unexpectedMediaStoreUsages.joinToString { "${it.path}: MediaStore.${it.member}" }
+        }
+        check(mediaStoreUsages.count { it.member == "getMediaUri" } == 1) {
+            "Exactly one MediaStore.getMediaUri call is required."
+        }
+        check(mediaStoreUsages.count { it.member == "createDeleteRequest" } == 1) {
+            "Exactly one MediaStore.createDeleteRequest call is required."
+        }
+    }
+
+    private data class MediaStoreUsage(val path: String, val member: String)
+
+    companion object {
+        private val MEDIA_STORE_MEMBER = Regex("""MediaStore\.([A-Za-z0-9_]+)""")
     }
 }
 

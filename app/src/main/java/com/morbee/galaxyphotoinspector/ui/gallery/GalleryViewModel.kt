@@ -7,8 +7,10 @@ import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
+import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.selection.FolderSelectionStore
 import com.morbee.galaxyphotoinspector.domain.selection.LocalFolderRequiredException
+import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,7 @@ class GalleryViewModel(
     private var initialized = false
     private var analysisJob: Job? = null
     private var requestGeneration = 0L
+    private val selectedPhotos = LinkedHashMap<String, PhotoMetadata>()
 
     fun initialize() {
         if (initialized) return
@@ -70,9 +73,49 @@ class GalleryViewModel(
         analysisJob?.cancel()
     }
 
+    fun togglePhotoSelection(photo: PhotoMetadata) {
+        if (_uiState.value.isAnalyzing) return
+        if (selectedPhotos.remove(photo.documentId) == null) {
+            if (selectedPhotos.size >= MAX_DELETE_REQUEST_ITEMS) {
+                _uiState.update { it.copy(selectionLimitReached = true) }
+                return
+            }
+            selectedPhotos[photo.documentId] = photo
+        }
+        publishSelection(selectionLimitReached = false)
+    }
+
+    fun clearPhotoSelection() {
+        selectedPhotos.clear()
+        publishSelection(selectionLimitReached = false)
+    }
+
+    fun selectedPhotosForDeletion(): List<PhotoMetadata> = selectedPhotos.values.toList()
+
+    fun onDeleteRequestCompleted() {
+        selectedPhotos.clear()
+        _uiState.update {
+            it.copy(
+                selectedPhotoIds = emptySet(),
+                selectionLimitReached = false,
+                deletionOutcome = DeletionOutcome.COMPLETED,
+            )
+        }
+        update()
+    }
+
+    fun onDeleteRequestCancelled() {
+        _uiState.update { it.copy(deletionOutcome = DeletionOutcome.CANCELLED) }
+    }
+
+    fun onDeleteRequestFailed() {
+        _uiState.update { it.copy(deletionOutcome = DeletionOutcome.FAILED) }
+    }
+
     private fun loadCached(access: FolderAccess) {
         val generation = ++requestGeneration
         analysisJob?.cancel()
+        selectedPhotos.clear()
         _uiState.value = GalleryUiState(
             isInitializing = true,
             folderAccess = access,
@@ -109,13 +152,16 @@ class GalleryViewModel(
     private fun startAnalysis(access: FolderAccess, selectionChanged: Boolean) {
         val generation = ++requestGeneration
         analysisJob?.cancel()
-        val previousSnapshot = if (selectionChanged) null else _uiState.value.snapshot
+        selectedPhotos.clear()
+        val previousState = _uiState.value
+        val previousSnapshot = if (selectionChanged) null else previousState.snapshot
         _uiState.value = GalleryUiState(
             isInitializing = false,
             folderAccess = access,
             snapshot = previousSnapshot,
             isAnalyzing = true,
             isUpdating = previousSnapshot != null,
+            deletionOutcome = previousState.deletionOutcome,
         )
         analysisJob = viewModelScope.launch {
             try {
@@ -134,6 +180,7 @@ class GalleryViewModel(
                     isInitializing = false,
                     folderAccess = latestAccess,
                     snapshot = snapshot,
+                    deletionOutcome = previousState.deletionOutcome,
                 )
             } catch (exception: CancellationException) {
                 if (generation == requestGeneration) {
@@ -188,10 +235,21 @@ class GalleryViewModel(
         requestGeneration++
         analysisJob?.cancel()
         analysisJob = null
+        selectedPhotos.clear()
         _uiState.value = GalleryUiState(
             isInitializing = false,
             error = error,
         )
+    }
+
+    private fun publishSelection(selectionLimitReached: Boolean) {
+        _uiState.update {
+            it.copy(
+                selectedPhotoIds = selectedPhotos.keys.toSet(),
+                selectionLimitReached = selectionLimitReached,
+                deletionOutcome = null,
+            )
+        }
     }
 
     class Factory(
