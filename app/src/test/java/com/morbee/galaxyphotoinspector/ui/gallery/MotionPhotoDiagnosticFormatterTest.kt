@@ -28,7 +28,10 @@ class MotionPhotoDiagnosticFormatterTest {
                 xmpPresent = true,
                 xmpSizeBytes = 512,
                 namespaces = listOf("http://ns.google.com/photos/1.0/camera/"),
-                relevantProperties = listOf("MotionPhoto=1"),
+                relevantProperties = listOf(
+                    "MotionPhoto=1",
+                    "vendor#DeviceIdentifier=private-value",
+                ),
                 containerItems = listOf(
                     MotionContainerItemInfo("video/mp4", "MotionPhoto", 4_096L, null)
                 ),
@@ -46,6 +49,11 @@ class MotionPhotoDiagnosticFormatterTest {
         assertTrue(text.contains("Current result: UNKNOWN"))
         assertTrue(text.contains("Current reason: VIDEO_ISOBMFF_UNCONFIRMED"))
         assertTrue(text.contains("Estimated video start offset: 5904"))
+        assertFalse(text.contains("content://selected/document/42"))
+        assertFalse(text.contains("sample.jpg"))
+        assertFalse(text.contains("private-value"))
+        assertFalse(text.contains("Document URI"))
+        assertFalse(text.contains("Display name"))
         assertFalse(text.contains("<x:xmpmeta"))
         assertFalse(text.contains("image bytes"))
     }

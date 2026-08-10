@@ -6,8 +6,6 @@ import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoEvidence
 /** Produces a bounded metadata-only report. It never includes image bytes or raw XMP. */
 internal fun MotionPhotoDiagnostic.toDiagnosticText(): String = buildString {
     appendLine("Galaxy Photo Inspector - Motion Photo diagnostic")
-    appendLine("Document URI: $documentUri")
-    appendLine("Display name: $displayName")
     appendLine("MIME: $mimeType")
     appendLine("File size bytes: ${fileSizeBytes ?: "UNKNOWN"}")
     appendLine("EXIF Make: ${exifMake ?: "UNKNOWN"}")
@@ -45,7 +43,11 @@ private fun StringBuilder.appendEvidence(label: String, evidence: MotionPhotoEvi
     appendLine("- Namespaces: ${evidence.namespaces.ifEmpty { listOf("none") }.joinToString()}")
     appendLine(
         "- Relevant properties: " +
-            evidence.relevantProperties.ifEmpty { listOf("none") }.joinToString()
+            evidence.relevantProperties
+                .map(::propertyNameOnly)
+                .distinct()
+                .ifEmpty { listOf("none") }
+                .joinToString()
     )
     appendLine(
         "- Legacy properties: " +
@@ -65,6 +67,9 @@ private fun StringBuilder.appendEvidence(label: String, evidence: MotionPhotoEvi
             "${evidence.motionPhotoVideoDataBoxConfirmed ?: "UNKNOWN"}"
     )
     appendLine("- Video ISOBMFF confirmed: ${evidence.videoIsobmffConfirmed ?: "UNKNOWN"}")
+    appendLine("- Video track confirmed: ${evidence.videoTrackConfirmed ?: "UNKNOWN"}")
     appendLine("- Estimated video start offset: ${evidence.estimatedVideoStartOffset ?: "UNKNOWN"}")
     appendLine("- Estimated video length bytes: ${evidence.estimatedVideoLengthBytes ?: "UNKNOWN"}")
 }
+
+private fun propertyNameOnly(property: String): String = property.substringBefore('=').take(240)

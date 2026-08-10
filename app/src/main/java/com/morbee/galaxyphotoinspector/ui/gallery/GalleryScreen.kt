@@ -1,10 +1,10 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -162,6 +162,7 @@ fun GalleryRoute(
         },
         diagnosticState = diagnosticState,
         onRequestMotionDiagnostic = { photo ->
+            if (uiState.deletionControlsLocked) return@GalleryScreen
             diagnosticJob?.cancel()
             diagnosticState = MotionPhotoDiagnosticUiState.Loading(photo)
             diagnosticJob = coroutineScope.launch {
@@ -177,17 +178,23 @@ fun GalleryRoute(
             }
         },
         onCopyMotionDiagnostic = {
+            if (uiState.deletionControlsLocked) return@GalleryScreen
             val ready = diagnosticState as? MotionPhotoDiagnosticUiState.Ready
                 ?: return@GalleryScreen
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
                 as ClipboardManager
             clipboard.setPrimaryClip(
-                ClipData.newPlainText(
+                createSensitiveDiagnosticClip(
                     diagnosticClipLabel,
                     ready.report.toDiagnosticText(),
                 )
             )
             diagnosticState = ready.copy(copiedToClipboard = true)
+        },
+        onCloseMotionDiagnostic = {
+            diagnosticJob?.cancel()
+            diagnosticJob = null
+            diagnosticState = MotionPhotoDiagnosticUiState.Idle
         },
         modifier = modifier,
     )
@@ -262,14 +269,29 @@ fun GalleryScreen(
     diagnosticState: MotionPhotoDiagnosticUiState,
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
     onCopyMotionDiagnostic: () -> Unit,
+    onCloseMotionDiagnostic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
     var duplicateCategory by rememberSaveable { mutableStateOf(DuplicateCategory.FILENAME) }
+    var motionFilter by rememberSaveable { mutableStateOf(MotionStatusFilter.ALL) }
     var selectedGroupIndex by rememberSaveable { mutableIntStateOf(0) }
     var detailLimit by rememberSaveable { mutableIntStateOf(INITIAL_DETAIL_LIMIT) }
+    val navigationLocked = uiState.deletionControlsLocked
+
+    val navigateBack = {
+        if (!navigationLocked) {
+            if (view == GalleryView.MOTION_DIAGNOSTIC) onCloseMotionDiagnostic()
+            view = view.backDestination(deletionControlsLocked = false)
+        }
+    }
+
+    BackHandler(enabled = view != GalleryView.OVERVIEW || navigationLocked) {
+        navigateBack()
+    }
 
     LaunchedEffect(uiState.folderAccess?.tree, uiState.snapshot) {
+        if (view == GalleryView.MOTION_DIAGNOSTIC) onCloseMotionDiagnostic()
         view = GalleryView.OVERVIEW
         detailLimit = INITIAL_DETAIL_LIMIT
     }
@@ -283,19 +305,16 @@ fun GalleryScreen(
                         if (uiState.isUpdating) {
                             stringResource(R.string.updating_title)
                         } else {
-                            titleFor(view, duplicateCategory)
+                            titleFor(view)
                         }
                     )
                 },
                 navigationIcon = {
                     if (view != GalleryView.OVERVIEW) {
-                        TextButton(onClick = {
-                            view = when (view) {
-                                GalleryView.DUPLICATE_DETAIL -> GalleryView.DUPLICATE_GROUPS
-                                GalleryView.MOTION_DIAGNOSTIC -> GalleryView.MOTION
-                                else -> GalleryView.OVERVIEW
-                            }
-                        }) {
+                        TextButton(
+                            onClick = navigateBack,
+                            enabled = !navigationLocked,
+                        ) {
                             Text(stringResource(R.string.back))
                         }
                     }
@@ -348,27 +367,52 @@ fun GalleryScreen(
                 uiState = uiState,
                 view = view,
                 duplicateCategory = duplicateCategory,
+                motionFilter = motionFilter,
                 selectedGroupIndex = selectedGroupIndex,
                 detailLimit = detailLimit,
                 onSelectFolder = onSelectFolder,
                 onUpdate = onUpdate,
-                onOpenMotion = { view = GalleryView.MOTION },
-                onOpenCompression = { view = GalleryView.COMPRESSION },
+                onOpenMotion = {
+                    if (!navigationLocked) view = GalleryView.MOTION
+                },
+                onOpenCompression = {
+                    if (!navigationLocked) view = GalleryView.COMPRESSION
+                },
                 onOpenDuplicate = { category ->
-                    duplicateCategory = category
-                    view = GalleryView.DUPLICATE_GROUPS
+                    if (!navigationLocked) {
+                        duplicateCategory = category
+                        selectedGroupIndex = 0
+                        detailLimit = INITIAL_DETAIL_LIMIT
+                        view = GalleryView.DUPLICATE_GROUPS
+                    }
+                },
+                onChangeDuplicateCategory = { category ->
+                    if (!navigationLocked) {
+                        duplicateCategory = category
+                        selectedGroupIndex = 0
+                        detailLimit = INITIAL_DETAIL_LIMIT
+                    }
                 },
                 onOpenGroup = { index ->
-                    selectedGroupIndex = index
-                    detailLimit = INITIAL_DETAIL_LIMIT
-                    view = GalleryView.DUPLICATE_DETAIL
+                    if (!navigationLocked) {
+                        selectedGroupIndex = index
+                        detailLimit = INITIAL_DETAIL_LIMIT
+                        view = GalleryView.DUPLICATE_DETAIL
+                    }
                 },
-                onShowMore = { detailLimit += DETAIL_PAGE_SIZE },
+                onShowMore = {
+                    if (!navigationLocked) detailLimit += DETAIL_PAGE_SIZE
+                },
+                onMotionFilterChanged = { filter ->
+                    if (!navigationLocked) motionFilter = filter
+                },
                 onTogglePhotoSelection = onTogglePhotoSelection,
                 diagnosticState = diagnosticState,
                 onRequestMotionDiagnostic = { photo ->
-                    view = GalleryView.MOTION_DIAGNOSTIC
-                    onRequestMotionDiagnostic(photo)
+                    if (!navigationLocked) {
+                        view = GalleryView.MOTION_DIAGNOSTIC
+                        onRequestMotionDiagnostic(photo)
+                    }
                 },
                 onCopyMotionDiagnostic = onCopyMotionDiagnostic,
                 controlsEnabled = !uiState.deletionControlsLocked,
@@ -383,6 +427,7 @@ private fun GalleryBody(
     uiState: GalleryUiState,
     view: GalleryView,
     duplicateCategory: DuplicateCategory,
+    motionFilter: MotionStatusFilter,
     selectedGroupIndex: Int,
     detailLimit: Int,
     onSelectFolder: () -> Unit,
@@ -390,8 +435,10 @@ private fun GalleryBody(
     onOpenMotion: () -> Unit,
     onOpenCompression: () -> Unit,
     onOpenDuplicate: (DuplicateCategory) -> Unit,
+    onChangeDuplicateCategory: (DuplicateCategory) -> Unit,
     onOpenGroup: (Int) -> Unit,
     onShowMore: () -> Unit,
+    onMotionFilterChanged: (MotionStatusFilter) -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     diagnosticState: MotionPhotoDiagnosticUiState,
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
@@ -446,16 +493,19 @@ private fun GalleryBody(
 
         view == GalleryView.MOTION -> MotionPhotoScreen(
             snapshot = uiState.snapshot,
+            filter = motionFilter,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
+            onFilterChanged = onMotionFilterChanged,
             onRequestDiagnostic = onRequestMotionDiagnostic,
             modifier = modifier,
         )
         view == GalleryView.MOTION_DIAGNOSTIC -> MotionPhotoDiagnosticScreen(
             state = diagnosticState,
             onCopy = onCopyMotionDiagnostic,
+            controlsEnabled = controlsEnabled,
             modifier = modifier,
         )
         view == GalleryView.COMPRESSION -> CompressionCandidateScreen(
@@ -467,8 +517,11 @@ private fun GalleryBody(
             modifier = modifier,
         )
         view == GalleryView.DUPLICATE_GROUPS -> DuplicateGroupScreen(
-            groups = uiState.snapshot.duplicates.groups(duplicateCategory),
+            duplicates = uiState.snapshot.duplicates,
+            category = duplicateCategory,
+            onCategoryChanged = onChangeDuplicateCategory,
             onOpenGroup = onOpenGroup,
+            controlsEnabled = controlsEnabled,
             modifier = modifier,
         )
 
@@ -479,6 +532,7 @@ private fun GalleryBody(
             onShowMore = onShowMore,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
+            controlsEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
             modifier = modifier,
         )
@@ -567,13 +621,13 @@ private fun OverviewScreen(
                 }
             }
             item {
-                MotionOverviewCard(snapshot, onOpenMotion)
+                MotionOverviewCard(snapshot, controlsEnabled, onOpenMotion)
             }
             item {
-                CompressionOverviewCard(snapshot, onOpenCompression)
+                CompressionOverviewCard(snapshot, controlsEnabled, onOpenCompression)
             }
             item {
-                DuplicateOverviewCard(snapshot, onOpenDuplicate)
+                DuplicateOverviewCard(snapshot, controlsEnabled, onOpenDuplicate)
             }
             if (snapshot.inspection.skipped.total > 0) {
                 item {
@@ -704,7 +758,11 @@ private fun MetricTile(
 }
 
 @Composable
-private fun MotionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) {
+private fun MotionOverviewCard(
+    snapshot: AnalysisSnapshot,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+) {
     FeatureOverviewCard(
         icon = R.drawable.ic_motion_photo_24,
         title = stringResource(R.string.motion_photo_title),
@@ -718,12 +776,17 @@ private fun MotionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) {
             ),
         ),
         containerColor = MaterialTheme.colorScheme.primaryContainer,
+        enabled = enabled,
         onClick = onOpen,
     )
 }
 
 @Composable
-private fun CompressionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) {
+private fun CompressionOverviewCard(
+    snapshot: AnalysisSnapshot,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+) {
     FeatureOverviewCard(
         icon = R.drawable.ic_compress_24,
         title = stringResource(R.string.compression_candidate_title),
@@ -736,6 +799,7 @@ private fun CompressionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Un
             stringResource(R.string.compression_candidate_warning),
         ),
         containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        enabled = enabled,
         onClick = onOpen,
     )
 }
@@ -743,6 +807,7 @@ private fun CompressionOverviewCard(snapshot: AnalysisSnapshot, onOpen: () -> Un
 @Composable
 private fun DuplicateOverviewCard(
     snapshot: AnalysisSnapshot,
+    enabled: Boolean,
     onOpen: (DuplicateCategory) -> Unit,
 ) {
     val filename = snapshot.duplicates.filenameCandidates.size
@@ -751,13 +816,17 @@ private fun DuplicateOverviewCard(
     FeatureOverviewCard(
         icon = R.drawable.ic_content_copy_24,
         title = stringResource(R.string.duplicate_overview_title),
-        primaryValue = stringResource(R.string.group_count, filename + size + highConfidence),
+        primaryValue = stringResource(
+            R.string.group_count,
+            snapshot.duplicates.totalCandidateGroupCount(),
+        ),
         lines = listOf(
             stringResource(R.string.duplicate_filename_count, filename),
             stringResource(R.string.duplicate_size_count, size),
             stringResource(R.string.duplicate_high_confidence_count, highConfidence),
         ),
         containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        enabled = enabled,
         onClick = { onOpen(DuplicateCategory.HIGH_CONFIDENCE) },
     )
 }
@@ -769,10 +838,12 @@ private fun FeatureOverviewCard(
     primaryValue: String,
     lines: List<String>,
     containerColor: Color,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     Card(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
     ) {
@@ -847,14 +918,15 @@ private fun EmptyStateCard(
 @Composable
 private fun MotionPhotoScreen(
     snapshot: AnalysisSnapshot,
+    filter: MotionStatusFilter,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onFilterChanged: (MotionStatusFilter) -> Unit,
     onRequestDiagnostic: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var filter by rememberSaveable { mutableStateOf(MotionStatusFilter.ALL) }
     val photos by produceState(
         initialValue = emptyList(),
         key1 = snapshot,
@@ -915,7 +987,7 @@ private fun MotionPhotoScreen(
                     items(MotionStatusFilter.entries) { choice ->
                         FilterChip(
                             selected = filter == choice,
-                            onClick = { filter = choice },
+                            onClick = { onFilterChanged(choice) },
                             enabled = filtersEnabled,
                             label = { Text(choice.displayName()) },
                         )
@@ -936,6 +1008,7 @@ private fun MotionPhotoScreen(
                     photo = photo,
                     selected = photo.documentId in selectedPhotoIds,
                     selectionEnabled = selectionEnabled,
+                    diagnosticEnabled = filtersEnabled,
                     onTogglePhotoSelection = onTogglePhotoSelection,
                     onRequestDiagnostic = onRequestDiagnostic,
                 )
@@ -968,6 +1041,7 @@ private fun MotionCountTile(
 private fun MotionPhotoDiagnosticScreen(
     state: MotionPhotoDiagnosticUiState,
     onCopy: () -> Unit,
+    controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     when (state) {
@@ -1003,6 +1077,7 @@ private fun MotionPhotoDiagnosticScreen(
             report = state.report,
             copiedToClipboard = state.copiedToClipboard,
             onCopy = onCopy,
+            controlsEnabled = controlsEnabled,
             modifier = modifier,
         )
     }
@@ -1013,6 +1088,7 @@ private fun MotionPhotoDiagnosticReport(
     report: MotionPhotoDiagnostic,
     copiedToClipboard: Boolean,
     onCopy: () -> Unit,
+    controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val evidence = report.currentEvidence
@@ -1118,6 +1194,10 @@ private fun MotionPhotoDiagnosticReport(
                     triState(evidence.videoIsobmffConfirmed),
                 )
                 DiagnosticLine(
+                    stringResource(R.string.video_track),
+                    triState(evidence.videoTrackConfirmed),
+                )
+                DiagnosticLine(
                     stringResource(R.string.estimated_video_offset),
                     evidence.estimatedVideoStartOffset?.toString().orUnknown(),
                 )
@@ -1162,7 +1242,11 @@ private fun MotionPhotoDiagnosticReport(
             }
         }
         item {
-            FilledTonalButton(onClick = onCopy, modifier = Modifier.fillMaxWidth()) {
+            FilledTonalButton(
+                onClick = onCopy,
+                enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(painterResource(R.drawable.ic_content_copy_24), contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.copy_diagnostic))
@@ -1308,17 +1392,46 @@ private fun CompressionCandidateScreen(
 
 @Composable
 private fun DuplicateGroupScreen(
-    groups: List<DuplicateCandidateGroup>,
+    duplicates: DuplicateCandidates,
+    category: DuplicateCategory,
+    onCategoryChanged: (DuplicateCategory) -> Unit,
     onOpenGroup: (Int) -> Unit,
+    controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val groups = duplicates.groups(category)
+    val totalGroups = duplicates.totalCandidateGroupCount()
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text(
-                text = stringResource(R.string.candidate_group_count, groups.size),
+            Column(
                 modifier = Modifier.padding(16.dp),
-                style = MaterialTheme.typography.titleMedium,
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.duplicate_total_group_count, totalGroups),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(DuplicateCategory.entries) { choice ->
+                        val count = duplicates.groups(choice).size
+                        FilterChip(
+                            selected = category == choice,
+                            onClick = { onCategoryChanged(choice) },
+                            enabled = controlsEnabled,
+                            label = {
+                                Text(
+                                    stringResource(
+                                        R.string.duplicate_category_with_count,
+                                        choice.shortDisplayName(),
+                                        count,
+                                    )
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(stringResource(R.string.candidate_group_count, groups.size))
+            }
         }
         if (groups.isEmpty()) {
             item { EmptyListText() }
@@ -1327,6 +1440,7 @@ private fun DuplicateGroupScreen(
                 val group = groups[index]
                 Card(
                     onClick = { onOpenGroup(index) },
+                    enabled = controlsEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
@@ -1359,6 +1473,7 @@ private fun DuplicateDetailScreen(
     onShowMore: () -> Unit,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
+    controlsEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1390,6 +1505,7 @@ private fun DuplicateDetailScreen(
             item {
                 Button(
                     onClick = onShowMore,
+                    enabled = controlsEnabled,
                     modifier = Modifier.padding(16.dp),
                 ) {
                     Text(stringResource(R.string.show_more))
@@ -1406,7 +1522,9 @@ private fun DeleteConfirmationDialog(
     onConfirm: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = onDismiss,
+        // Deletion policy A: Back/outside-tap never navigates or mutates transaction state.
+        // The user can still abort explicitly with the visible cancel button.
+        onDismissRequest = {},
         title = { Text(stringResource(R.string.delete_confirmation_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1619,6 +1737,7 @@ private fun MotionPhotoCard(
     photo: PhotoMetadata,
     selected: Boolean,
     selectionEnabled: Boolean,
+    diagnosticEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onRequestDiagnostic: (PhotoMetadata) -> Unit,
 ) = StatusCard {
@@ -1630,7 +1749,10 @@ private fun MotionPhotoCard(
     MetadataLine(stringResource(R.string.total_size), formatFileSize(photo.sizeBytes))
     MetadataLine(stringResource(R.string.still_part), formatFileSize(photo.estimatedStillBytes))
     MetadataLine(stringResource(R.string.motion_part), formatFileSize(photo.estimatedMotionBytes))
-    FilledTonalButton(onClick = { onRequestDiagnostic(photo) }) {
+    FilledTonalButton(
+        onClick = { onRequestDiagnostic(photo) },
+        enabled = diagnosticEnabled,
+    ) {
         Icon(painterResource(R.drawable.ic_diagnostics_24), contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Text(stringResource(R.string.open_motion_diagnostic))
@@ -1733,12 +1855,12 @@ private fun CenteredMessage(
 }
 
 @Composable
-private fun titleFor(view: GalleryView, category: DuplicateCategory): String = when (view) {
+private fun titleFor(view: GalleryView): String = when (view) {
     GalleryView.OVERVIEW -> stringResource(R.string.inspector_title)
     GalleryView.MOTION -> stringResource(R.string.motion_photo_title)
     GalleryView.MOTION_DIAGNOSTIC -> stringResource(R.string.motion_diagnostic_title)
     GalleryView.COMPRESSION -> stringResource(R.string.compression_candidate_title)
-    GalleryView.DUPLICATE_GROUPS -> category.displayName()
+    GalleryView.DUPLICATE_GROUPS -> stringResource(R.string.duplicate_overview_title)
     GalleryView.DUPLICATE_DETAIL -> stringResource(R.string.duplicate_group_detail)
 }
 
@@ -1747,6 +1869,13 @@ private fun DuplicateCategory.displayName(): String = when (this) {
     DuplicateCategory.FILENAME -> stringResource(R.string.filename_candidate_title)
     DuplicateCategory.SIZE -> stringResource(R.string.size_candidate_title)
     DuplicateCategory.HIGH_CONFIDENCE -> stringResource(R.string.high_confidence_candidate_title)
+}
+
+@Composable
+private fun DuplicateCategory.shortDisplayName(): String = when (this) {
+    DuplicateCategory.FILENAME -> stringResource(R.string.duplicate_category_filename)
+    DuplicateCategory.SIZE -> stringResource(R.string.duplicate_category_size)
+    DuplicateCategory.HIGH_CONFIDENCE -> stringResource(R.string.duplicate_category_high_confidence)
 }
 
 @Composable
@@ -1778,6 +1907,8 @@ private fun MotionPhotoReason.displayName(): String = when (this) {
         stringResource(R.string.reason_primary_structure_unconfirmed)
     MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED ->
         stringResource(R.string.reason_video_unconfirmed)
+    MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED ->
+        stringResource(R.string.reason_video_track_unconfirmed)
     MotionPhotoReason.UNSUPPORTED_FORMAT -> stringResource(R.string.reason_unsupported_format)
     MotionPhotoReason.READ_ERROR -> stringResource(R.string.reason_read_error)
     MotionPhotoReason.NOT_ANALYZED -> stringResource(R.string.reason_not_analyzed)
@@ -1856,14 +1987,8 @@ private fun DuplicateCandidates.groups(category: DuplicateCategory) = when (cate
     DuplicateCategory.HIGH_CONFIDENCE -> highConfidenceCandidates
 }
 
-private enum class GalleryView {
-    OVERVIEW,
-    MOTION,
-    MOTION_DIAGNOSTIC,
-    COMPRESSION,
-    DUPLICATE_GROUPS,
-    DUPLICATE_DETAIL,
-}
+internal fun DuplicateCandidates.totalCandidateGroupCount(): Int =
+    filenameCandidates.size + exactSizeCandidates.size + highConfidenceCandidates.size
 
 private enum class MotionStatusFilter(val status: MotionPhotoStatus?) {
     ALL(null),

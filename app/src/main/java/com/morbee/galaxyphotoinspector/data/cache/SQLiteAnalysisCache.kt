@@ -285,7 +285,7 @@ private data class CacheHeader(
 )
 
 internal const val DATABASE_NAME = "photo_analysis_cache.db"
-private const val DATABASE_VERSION = 2
+private const val DATABASE_VERSION = 3
 private const val HEADER_TABLE = "analysis_header"
 private const val PHOTO_TABLE = "analyzed_photos"
 private const val COL_TREE_URI = "tree_uri"

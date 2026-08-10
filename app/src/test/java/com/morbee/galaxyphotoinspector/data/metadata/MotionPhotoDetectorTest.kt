@@ -9,16 +9,18 @@ import org.junit.Test
 
 class MotionPhotoDetectorTest {
     @Test
-    fun namespaceAwareFormat10JpegAndConfirmedVideoBecomeMotionPhoto() {
+    fun metadataAndFtypWithoutTrackParsingRemainUnknown() {
         val result = detectJpeg(currentXmp(videoLength = VIDEO_LENGTH))
 
-        assertEquals(MotionPhotoStatus.MOTION, result.status)
-        assertEquals(MotionPhotoReason.CONFIRMED_FORMAT_1, result.reason)
-        assertEquals(VIDEO_START, result.estimatedStillBytes)
-        assertEquals(VIDEO_LENGTH, result.estimatedMotionBytes)
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, result.reason)
+        assertNull(result.estimatedStillBytes)
+        assertNull(result.estimatedMotionBytes)
         assertEquals("1", result.evidence.motionPhotoValue)
         assertEquals("1", result.evidence.motionPhotoVersion)
         assertEquals(VIDEO_START, result.evidence.estimatedVideoStartOffset)
+        assertEquals(true, result.evidence.videoIsobmffConfirmed)
+        assertNull(result.evidence.videoTrackConfirmed)
         assertEquals(2, result.evidence.containerItems.size)
         assertTrue(result.evidence.namespaces.contains(CAMERA_NS))
     }
@@ -152,7 +154,8 @@ class MotionPhotoDetectorTest {
         val valid = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 8)
         val wrongSize = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 7)
 
-        assertEquals(MotionPhotoStatus.MOTION, valid.status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, valid.status)
+        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, valid.reason)
         assertEquals(MotionPhotoStatus.UNKNOWN, wrongSize.status)
     }
 
@@ -162,7 +165,8 @@ class MotionPhotoDetectorTest {
 
         val result = detectIsoBmffImage(xmp, "image/avif", mpvdSize = VIDEO_LENGTH + 8)
 
-        assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, result.reason)
     }
 
     @Test
@@ -183,14 +187,15 @@ class MotionPhotoDetectorTest {
             <x>&external;</x>
         """.trimIndent().encodeToByteArray()
 
-        assertEquals(
-            MotionPhotoStatus.UNKNOWN,
-            MotionPhotoDetector.detect(malformed, "image/jpeg", FILE_SIZE) { _, _ -> null }.status,
-        )
-        assertEquals(
-            MotionPhotoStatus.UNKNOWN,
-            MotionPhotoDetector.detect(entityBearing, "image/jpeg", FILE_SIZE) { _, _ -> null }.status,
-        )
+        val malformedResult =
+            MotionPhotoDetector.detect(malformed, "image/jpeg", FILE_SIZE) { _, _ -> null }
+        val entityResult =
+            MotionPhotoDetector.detect(entityBearing, "image/jpeg", FILE_SIZE) { _, _ -> null }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, malformedResult.status)
+        assertEquals(MotionPhotoReason.XMP_PARSE_ERROR, malformedResult.reason)
+        assertEquals(MotionPhotoStatus.UNKNOWN, entityResult.status)
+        assertEquals(MotionPhotoReason.XMP_PARSE_ERROR, entityResult.reason)
     }
 
     @Test
@@ -214,6 +219,18 @@ class MotionPhotoDetectorTest {
         assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
         assertEquals(MotionPhotoReason.XMP_NOT_FOUND, result.reason)
         assertEquals(false, result.evidence.xmpPresent)
+    }
+
+    @Test
+    fun oversizedXmpIsRejectedBeforeXmlParsing() {
+        val result = MotionPhotoDetector.detect(
+            ByteArray(1_048_577),
+            "image/jpeg",
+            FILE_SIZE,
+        ) { _, _ -> error("Oversized XMP must not trigger a file-body probe") }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.XMP_INVALID_SIZE, result.reason)
     }
 
     private fun detectJpeg(xmp: ByteArray): MotionPhotoResult = MotionPhotoDetector.detect(

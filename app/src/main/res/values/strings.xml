@@ -100,6 +100,11 @@
     <string name="duplicate_filename_count">類似ファイル名: %,dグループ</string>
     <string name="duplicate_size_count">同一サイズ: %,dグループ</string>
     <string name="duplicate_high_confidence_count">類似名 + 同一サイズ: %,dグループ</string>
+    <string name="duplicate_total_group_count">全カテゴリ合計: %,dグループ</string>
+    <string name="duplicate_category_with_count">%1$s（%2$,d）</string>
+    <string name="duplicate_category_high_confidence">高確率</string>
+    <string name="duplicate_category_filename">類似ファイル名</string>
+    <string name="duplicate_category_size">同一サイズ</string>
     <string name="state_deletion">削除処理中</string>
     <string name="state_deletion_supporting">削除対象を固定しています。OS確認結果が戻るまで操作できません。</string>
     <string name="state_analyzing">解析中</string>
@@ -138,6 +143,7 @@
     <string name="primary_structure">静止画側構造</string>
     <string name="mpvd_box">Motion Photo video data box</string>
     <string name="video_isobmff">MP4 / ISOBMFF部分</string>
+    <string name="video_track">実動画track</string>
     <string name="estimated_video_offset">推定動画開始offset</string>
     <string name="estimated_video_length">推定動画長</string>
     <string name="tail_scan">ファイル末尾構造</string>
@@ -147,7 +153,7 @@
     <string name="alternate_diagnostic_notice">ExifInterfaceのXMPとは別に見つかった標準JPEG APP1 XMPです。現在の判定を推測で上書きしません。</string>
     <string name="copy_diagnostic">診断テキストをコピー</string>
     <string name="motion_diagnostic_clip_label">Motion Photo診断</string>
-    <string name="clipboard_privacy_notice">コピーするとDocument URIなどの診断メタデータが端末のクリップボードへ保存されます。共有Intentやネットワーク送信は行いません。</string>
+    <string name="clipboard_privacy_notice">ファイル名・Document URI・raw XMPを除いた技術診断だけを、機密扱いのクリップボードへ保存します。共有Intentやネットワーク送信は行いません。</string>
     <string name="copied_to_clipboard">クリップボードへコピーしました。</string>
     <string name="none">なし</string>
     <string name="not_detected">未検出</string>
@@ -170,6 +176,7 @@
     <string name="reason_video_length_invalid">動画長不正</string>
     <string name="reason_primary_structure_unconfirmed">静止画側構造未確認</string>
     <string name="reason_video_unconfirmed">動画ISOBMFF構造未確認</string>
+    <string name="reason_video_track_unconfirmed">Format 1 metadataとftypは確認済み・実動画track未確認</string>
     <string name="reason_unsupported_format">未対応形式</string>
     <string name="reason_read_error">読取エラー</string>
     <string name="reason_not_analyzed">未解析</string>

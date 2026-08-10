@@ -7,11 +7,15 @@ import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.MotionPrimaryFormat
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.ErrorHandler
+import org.xml.sax.EntityResolver
+import org.xml.sax.InputSource
+import org.xml.sax.SAXException
 import org.xml.sax.SAXParseException
 
 internal data class MotionPhotoResult(
@@ -67,7 +71,10 @@ private object MotionPhotoXmpParser {
         val document = try {
             secureDocumentBuilderFactory()
                 .newDocumentBuilder()
-                .apply { setErrorHandler(ThrowingXmlErrorHandler) }
+                .apply {
+                    setErrorHandler(ThrowingXmlErrorHandler)
+                    setEntityResolver(RejectingEntityResolver)
+                }
                 .parse(ByteArrayInputStream(xmp))
         } catch (_: Exception) {
             return ParsedXmp(
@@ -309,12 +316,10 @@ internal object MotionPhotoDetector {
             )
         }
 
-        return MotionPhotoResult(
-            status = MotionPhotoStatus.MOTION,
-            reason = MotionPhotoReason.CONFIRMED_FORMAT_1,
-            evidence = evidence,
-            estimatedStillBytes = videoStart,
-            estimatedMotionBytes = motionBytes,
+        return result(
+            status = MotionPhotoStatus.UNKNOWN,
+            reason = MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED,
+            evidence = evidence.copy(videoTrackConfirmed = null),
         )
     }
 
@@ -485,12 +490,16 @@ private fun Element.directChildElements(): List<Element> = buildList {
 private fun secureDocumentBuilderFactory(): DocumentBuilderFactory =
     DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
+        isValidating = false
         isExpandEntityReferences = false
-        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-        runCatching { setAttribute(ACCESS_EXTERNAL_DTD, "") }
-        runCatching { setAttribute(ACCESS_EXTERNAL_SCHEMA, "") }
+        isXIncludeAware = false
+        setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+        setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        setFeature("http://xml.org/sax/features/external-general-entities", false)
+        setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        setAttribute(ACCESS_EXTERNAL_DTD, "")
+        setAttribute(ACCESS_EXTERNAL_SCHEMA, "")
     }
 
 private fun containsForbiddenXmlDeclaration(bytes: ByteArray): Boolean {
@@ -502,6 +511,11 @@ private object ThrowingXmlErrorHandler : ErrorHandler {
     override fun warning(exception: SAXParseException) = Unit
     override fun error(exception: SAXParseException) = throw exception
     override fun fatalError(exception: SAXParseException) = throw exception
+}
+
+private object RejectingEntityResolver : EntityResolver {
+    override fun resolveEntity(publicId: String?, systemId: String?): InputSource =
+        throw SAXException("External XML entities are forbidden.")
 }
 
 private fun ByteArray.readUInt32(offset: Int): Long {

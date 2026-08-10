@@ -31,6 +31,7 @@ enum class MotionPhotoReason {
     VIDEO_LENGTH_INVALID,
     PRIMARY_STRUCTURE_UNCONFIRMED,
     VIDEO_ISOBMFF_UNCONFIRMED,
+    VIDEO_TRACK_UNCONFIRMED,
     UNSUPPORTED_FORMAT,
     READ_ERROR,
     NOT_ANALYZED,
@@ -63,6 +64,7 @@ data class MotionPhotoEvidence(
     val primaryStructureConfirmed: Boolean? = null,
     val motionPhotoVideoDataBoxConfirmed: Boolean? = null,
     val videoIsobmffConfirmed: Boolean? = null,
+    val videoTrackConfirmed: Boolean? = null,
     val estimatedVideoStartOffset: Long? = null,
     val estimatedVideoLengthBytes: Long? = null,
 )
