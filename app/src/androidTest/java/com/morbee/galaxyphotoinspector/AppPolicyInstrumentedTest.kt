@@ -24,6 +24,12 @@ class AppPolicyInstrumentedTest {
     }
 
     @Test
+    fun gitCommitShaIsEmbeddedInBuildConfigAndResources() {
+        assertTrue(BuildConfig.GIT_COMMIT_SHA.matches(Regex("[0-9a-f]{40}")))
+        assertEquals(BuildConfig.GIT_COMMIT_SHA, appContext.getString(R.string.git_commit_sha))
+    }
+
+    @Test
     fun requestedPermissionsMatchAllowList() {
         val requestedPermissions = packageInfo().requestedPermissions.orEmpty().toSet()
 

@@ -62,13 +62,57 @@ class DuplicateCandidateAnalyzerTest {
     fun normalizationIsCaseAndWidthInsensitive() {
         assertEquals("photo.jpg", analyzer.filenameKey("ＰＨＯＴＯ (１).JPG"))
     }
+
+    @Test(timeout = 5_000)
+    fun fiftyThousandUniqueFilesRemainUngroupedWithoutExcessiveDelay() {
+        val photos = List(50_000) { index ->
+            photo(index.toString(), "unique-$index.jpg", index.toLong())
+        }
+
+        val result = analyzer.analyze(photos)
+
+        assertTrue(result.filenameCandidates.isEmpty())
+        assertTrue(result.exactSizeCandidates.isEmpty())
+        assertTrue(result.highConfidenceCandidates.isEmpty())
+    }
+
+    @Test(timeout = 5_000)
+    fun tenThousandFileGroupIsRepresentedAsOneLazyReadyGroup() {
+        val photos = List(10_000) { index ->
+            photo(index.toString(), "photo ($index).jpg", 100L)
+        }
+
+        val result = analyzer.analyze(photos)
+
+        assertEquals(1, result.filenameCandidates.size)
+        assertEquals(10_000, result.filenameCandidates.single().files.size)
+        assertEquals(1, result.exactSizeCandidates.size)
+    }
+
+    @Test
+    fun cancellationIsCheckedDuringLargeClassification() {
+        val photos = List(10_000) { index -> photo("$index", "$index.jpg", index.toLong()) }
+        var checks = 0
+
+        val failure = runCatching {
+            analyzer.analyze(photos) {
+                checks++
+                if (checks >= 3) throw TestCancellation()
+            }
+        }.exceptionOrNull()
+
+        assertTrue(failure is TestCancellation)
+    }
 }
 
 private fun photo(id: String, name: String, size: Long?) = PhotoMetadata(
     documentId = id,
+    documentUri = "content://selected/document/$id",
     displayName = name,
     relativePath = "folder/$name",
     mimeType = "image/jpeg",
     sizeBytes = size,
     lastModifiedMillis = null,
 )
+
+private class TestCancellation : RuntimeException()

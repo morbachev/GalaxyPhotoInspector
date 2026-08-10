@@ -1,13 +1,16 @@
 import com.android.build.api.artifact.SingleArtifact
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.TaskAction
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.File
+import java.util.Properties
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -189,9 +192,72 @@ abstract class VerifyOfflineManifestTask : DefaultTask() {
     }
 }
 
+abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
+    @get:InputDirectory
+    abstract val sourceDirectory: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val forbiddenTokens = setOf(
+            "DocumentsContract.deleteDocument",
+            "DocumentsContract.renameDocument",
+            "DocumentsContract.moveDocument",
+            "DocumentsContract.removeDocument",
+            "DocumentsContract.copyDocument",
+            "DocumentsContract.createDocument",
+            "contentResolver.openOutputStream",
+            "contentResolver.insert(",
+            "contentResolver.update(",
+            "contentResolver.delete(",
+            "ExifInterface.saveAttributes",
+            "Intent.ACTION_SEND",
+            "Intent.ACTION_SEND_MULTIPLE",
+            "MediaStore.",
+            "java.net.",
+            "android.webkit.WebView",
+            "okhttp3.",
+            "retrofit2.",
+        )
+        val violations = sourceDirectory.get().asFile.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file ->
+                val text = file.readText()
+                forbiddenTokens.asSequence()
+                    .filter(text::contains)
+                    .map { token -> "${file.relativeTo(project.projectDir)}: $token" }
+            }
+            .toList()
+        check(violations.isEmpty()) {
+            "Photo safety source policy violation:\n${violations.joinToString("\n")}"
+        }
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val gitCommitSha = providers.exec {
+    commandLine("git", "rev-parse", "--verify", "HEAD")
+}.standardOutput.asText.get().trim()
+
+val releaseSigningPropertiesFile = File(
+    gradle.gradleUserHomeDir,
+    "galaxy-photo-inspector-signing.properties",
+)
+val releaseSigningProperties = Properties().apply {
+    if (releaseSigningPropertiesFile.isFile) {
+        releaseSigningPropertiesFile.inputStream().use(::load)
+    }
+}
+
+val verifyPhotoSafetySources = tasks.register<VerifyPhotoSafetySourcesTask>(
+    "verifyPhotoSafetySources"
+) {
+    group = "verification"
+    description = "Rejects source APIs that can mutate, share, globally scan, or transmit photos."
+    sourceDirectory.set(layout.projectDirectory.dir("src/main/java"))
 }
 
 androidComponents {
@@ -212,6 +278,7 @@ androidComponents {
             it.name == "assemble$capitalizedVariantName" || it.name == "check"
         }.configureEach {
             dependsOn(verifyTask)
+            dependsOn(verifyPhotoSafetySources)
         }
     }
 }
@@ -226,14 +293,28 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
+        resValue("string", "git_commit_sha", gitCommitSha)
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("localRelease") {
+            if (releaseSigningPropertiesFile.isFile) {
+                storeFile = file(requireNotNull(releaseSigningProperties.getProperty("storeFile")))
+                storePassword = requireNotNull(releaseSigningProperties.getProperty("storePassword"))
+                keyAlias = requireNotNull(releaseSigningProperties.getProperty("keyAlias"))
+                keyPassword = requireNotNull(releaseSigningProperties.getProperty("keyPassword"))
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("localRelease")
             optimization {
                 enable = false
             }
@@ -245,6 +326,16 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+        resValues = true
+    }
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doFirst {
+        check(releaseSigningPropertiesFile.isFile) {
+            "Release signing properties are required at ${releaseSigningPropertiesFile.path}"
+        }
     }
 }
 
@@ -257,6 +348,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -3,17 +3,14 @@ package com.morbee.galaxyphotoinspector.ui.gallery
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.morbee.galaxyphotoinspector.domain.duplicate.DuplicateCandidateAnalyzer
-import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidates
-import com.morbee.galaxyphotoinspector.domain.model.TreeReference
-import com.morbee.galaxyphotoinspector.domain.repository.PhotoTreeRepository
+import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
+import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
+import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 import com.morbee.galaxyphotoinspector.domain.selection.FolderSelectionStore
 import com.morbee.galaxyphotoinspector.domain.selection.LocalFolderRequiredException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,37 +18,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class GalleryViewModel(
-    private val photoTreeRepository: PhotoTreeRepository,
+    private val analysisEngine: FolderAnalysisEngine,
     private val folderSelectionStore: FolderSelectionStore,
-    private val duplicateCandidateAnalyzer: DuplicateCandidateAnalyzer = DuplicateCandidateAnalyzer(),
+    private val currentDevice: DeviceIdentity,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
-    private var inspectionJob: Job? = null
-    private var inspectingTree: TreeReference? = null
+    private var initialized = false
+    private var analysisJob: Job? = null
     private var requestGeneration = 0L
 
-    fun refresh() {
-        val selection = try {
-            folderSelectionStore.current()
-        } catch (_: Exception) {
-            null
-        }
-
-        if (selection == null) {
-            moveToUnselected(
-                error = if (_uiState.value.selectedTree != null) GalleryError.ACCESS_LOST else null
-            )
+    fun initialize() {
+        if (initialized) return
+        initialized = true
+        val access = currentAccessOrNull()
+        if (access == null) {
+            moveToUnselected(error = null)
             return
         }
-        if (inspectionJob?.isActive == true && inspectingTree == selection) return
-        startInspection(selection)
+        loadCached(access)
     }
 
-    fun selectFolder(tree: TreeReference) {
+    fun selectFolder(access: FolderAccess) {
         try {
-            folderSelectionStore.persist(tree)
+            folderSelectionStore.persist(access)
         } catch (_: LocalFolderRequiredException) {
             _uiState.update { it.copy(error = GalleryError.LOCAL_FOLDER_REQUIRED) }
             return
@@ -62,107 +53,158 @@ class GalleryViewModel(
             _uiState.update { it.copy(error = GalleryError.SCAN_FAILED) }
             return
         }
-        startInspection(tree)
+        startAnalysis(access, selectionChanged = true)
     }
 
-    private fun startInspection(tree: TreeReference) {
-        val generation = ++requestGeneration
-        inspectionJob?.cancel()
-        inspectingTree = tree
-        _uiState.update { currentState ->
-            val selectionChanged = currentState.selectedTree != tree
-            currentState.copy(
-                isCheckingSelection = false,
-                selectedTree = tree,
-                selectedFolderName = if (selectionChanged) null else currentState.selectedFolderName,
-                isLoading = true,
-                hasInspected = if (selectionChanged) false else currentState.hasInspected,
-                photoCount = if (selectionChanged) 0 else currentState.photoCount,
-                candidates = if (selectionChanged) {
-                    DuplicateCandidates()
-                } else {
-                    currentState.candidates
-                },
-                error = null,
-            )
+    fun update() {
+        val access = currentAccessOrNull()
+        if (access == null) {
+            moveToUnselected(error = GalleryError.ACCESS_LOST)
+            return
         }
+        if (analysisJob?.isActive == true) return
+        startAnalysis(access, selectionChanged = false)
+    }
 
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+    fun cancelAnalysis() {
+        analysisJob?.cancel()
+    }
+
+    private fun loadCached(access: FolderAccess) {
+        val generation = ++requestGeneration
+        analysisJob?.cancel()
+        _uiState.value = GalleryUiState(
+            isInitializing = true,
+            folderAccess = access,
+        )
+        analysisJob = viewModelScope.launch {
             try {
-                val inspection = photoTreeRepository.inspect(tree)
-                currentCoroutineContext().ensureActive()
+                val cached = analysisEngine.loadCached(access.tree) { progress ->
+                    publishProgress(generation, progress)
+                }
                 if (generation != requestGeneration) return@launch
-
-                if (folderSelectionStore.current() != tree) {
-                    moveToUnselected(error = GalleryError.ACCESS_LOST)
-                    return@launch
-                }
-
-                val candidates = duplicateCandidateAnalyzer.analyze(inspection.photos)
-                _uiState.update {
-                    it.copy(
-                        selectedFolderName = inspection.folderName,
-                        isLoading = false,
-                        hasInspected = true,
-                        photoCount = inspection.photos.size,
-                        candidates = candidates,
-                        error = null,
-                    )
-                }
+                _uiState.value = GalleryUiState(
+                    isInitializing = false,
+                    folderAccess = access,
+                    snapshot = cached,
+                )
             } catch (exception: CancellationException) {
                 throw exception
             } catch (_: SecurityException) {
+                if (generation == requestGeneration) revokeSelection()
+            } catch (_: Exception) {
                 if (generation == requestGeneration) {
-                    folderSelectionStore.clear()
-                    moveToUnselected(error = GalleryError.ACCESS_LOST)
+                    _uiState.value = GalleryUiState(
+                        isInitializing = false,
+                        folderAccess = access,
+                        error = GalleryError.CACHE_FAILED,
+                    )
                 }
+            } finally {
+                if (generation == requestGeneration) analysisJob = null
+            }
+        }
+    }
+
+    private fun startAnalysis(access: FolderAccess, selectionChanged: Boolean) {
+        val generation = ++requestGeneration
+        analysisJob?.cancel()
+        val previousSnapshot = if (selectionChanged) null else _uiState.value.snapshot
+        _uiState.value = GalleryUiState(
+            isInitializing = false,
+            folderAccess = access,
+            snapshot = previousSnapshot,
+            isAnalyzing = true,
+            isUpdating = previousSnapshot != null,
+        )
+        analysisJob = viewModelScope.launch {
+            try {
+                if (selectionChanged) analysisEngine.clearCache()
+                val snapshot = analysisEngine.analyze(
+                    tree = access.tree,
+                    currentDevice = currentDevice,
+                ) { progress -> publishProgress(generation, progress) }
+                if (generation != requestGeneration) return@launch
+                val latestAccess = currentAccessOrNull()
+                if (latestAccess?.tree != access.tree) {
+                    revokeSelection()
+                    return@launch
+                }
+                _uiState.value = GalleryUiState(
+                    isInitializing = false,
+                    folderAccess = latestAccess,
+                    snapshot = snapshot,
+                )
+            } catch (exception: CancellationException) {
+                if (generation == requestGeneration) {
+                    _uiState.update {
+                        it.copy(
+                            isAnalyzing = false,
+                            isUpdating = false,
+                            progress = null,
+                            wasCancelled = true,
+                        )
+                    }
+                }
+                throw exception
+            } catch (_: SecurityException) {
+                if (generation == requestGeneration) revokeSelection()
             } catch (_: Exception) {
                 if (generation == requestGeneration) {
                     _uiState.update {
                         it.copy(
-                            isLoading = false,
-                            hasInspected = false,
+                            isAnalyzing = false,
+                            isUpdating = false,
+                            progress = null,
                             error = GalleryError.SCAN_FAILED,
                         )
                     }
                 }
             } finally {
-                if (generation == requestGeneration && inspectionJob === currentCoroutineContext()[Job]) {
-                    inspectionJob = null
-                    inspectingTree = null
-                }
+                if (generation == requestGeneration) analysisJob = null
             }
         }
-        inspectionJob = job
-        job.start()
+    }
+
+    private fun publishProgress(generation: Long, progress: AnalysisProgress) {
+        if (generation != requestGeneration) return
+        _uiState.update { state ->
+            state.copy(progress = progress)
+        }
+    }
+
+    private fun currentAccessOrNull(): FolderAccess? = try {
+        folderSelectionStore.current()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun revokeSelection() {
+        folderSelectionStore.clear()
+        moveToUnselected(error = GalleryError.ACCESS_LOST)
     }
 
     private fun moveToUnselected(error: GalleryError?) {
         requestGeneration++
-        inspectionJob?.cancel()
-        inspectionJob = null
-        inspectingTree = null
+        analysisJob?.cancel()
+        analysisJob = null
         _uiState.value = GalleryUiState(
-            isCheckingSelection = false,
+            isInitializing = false,
             error = error,
         )
     }
 
     class Factory(
-        private val photoTreeRepository: PhotoTreeRepository,
+        private val analysisEngine: FolderAnalysisEngine,
         private val folderSelectionStore: FolderSelectionStore,
-        private val duplicateCandidateAnalyzer: DuplicateCandidateAnalyzer = DuplicateCandidateAnalyzer(),
+        private val currentDevice: DeviceIdentity,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(GalleryViewModel::class.java)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
-            return GalleryViewModel(
-                photoTreeRepository,
-                folderSelectionStore,
-                duplicateCandidateAnalyzer,
-            ) as T
+            return GalleryViewModel(analysisEngine, folderSelectionStore, currentDevice) as T
         }
     }
 }

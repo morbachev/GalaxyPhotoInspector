@@ -65,6 +65,23 @@ class DocumentTreeMetadataScannerTest {
     }
 
     @Test
+    fun brokenSubdirectoryIsSkippedWithoutLosingOtherPhotos() {
+        val source = FakeDocumentTreeSource(
+            rootNode = directory("root", "Selected"),
+            childrenByParent = mapOf(
+                "root" to listOf(directory("broken", "Broken"), directory("good", "Good")),
+                "good" to listOf(image("image", "photo.jpg", 1L)),
+            ),
+            failures = mapOf("broken" to IllegalStateException("malformed provider response")),
+        )
+
+        val result = DocumentTreeMetadataScanner(source).scan()
+
+        assertEquals(listOf("Good/photo.jpg"), result.photos.map { it.relativePath })
+        assertEquals(1, result.skipped.skippedDirectories)
+    }
+
+    @Test
     fun cancellationStopsTraversal() {
         val source = FakeDocumentTreeSource(
             rootNode = directory("root", "Selected"),
@@ -73,7 +90,7 @@ class DocumentTreeMetadataScannerTest {
         var checks = 0
 
         val failure = runCatching {
-            DocumentTreeMetadataScanner(source).scan { ++checks > 5 }
+            DocumentTreeMetadataScanner(source).scan(isCancelled = { ++checks > 5 })
         }.exceptionOrNull()
 
         assertTrue(failure is CancellationException)
@@ -83,19 +100,22 @@ class DocumentTreeMetadataScannerTest {
 private class FakeDocumentTreeSource(
     private val rootNode: DocumentMetadataNode,
     private val childrenByParent: Map<String, List<DocumentMetadataNode>>,
+    private val failures: Map<String, RuntimeException> = emptyMap(),
 ) : DocumentTreeSource {
     val queriedParents = mutableListOf<String>()
 
     override fun root(): DocumentMetadataNode = rootNode
 
-    override fun children(parentDocumentId: String): List<DocumentMetadataNode> {
+    override fun children(parentDocumentId: String): DocumentChildren {
         queriedParents += parentDocumentId
-        return childrenByParent[parentDocumentId].orEmpty()
+        failures[parentDocumentId]?.let { throw it }
+        return DocumentChildren(childrenByParent[parentDocumentId].orEmpty())
     }
 }
 
 private fun directory(id: String, name: String) = DocumentMetadataNode(
     documentId = id,
+    documentUri = "content://selected/document/$id",
     displayName = name,
     mimeType = DocumentsContract.Document.MIME_TYPE_DIR,
     sizeBytes = null,
@@ -112,6 +132,7 @@ private fun file(
     size: Long? = null,
 ) = DocumentMetadataNode(
     documentId = id,
+    documentUri = "content://selected/document/$id",
     displayName = name,
     mimeType = mimeType,
     sizeBytes = size,

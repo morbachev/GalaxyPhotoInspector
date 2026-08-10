@@ -1,11 +1,11 @@
 package com.morbee.galaxyphotoinspector.domain.selection
 
-import com.morbee.galaxyphotoinspector.domain.model.TreeReference
+import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 
 interface FolderSelectionStore {
-    fun current(): TreeReference?
+    fun current(): FolderAccess?
 
-    fun persist(tree: TreeReference)
+    fun persist(access: FolderAccess)
 
     fun clear()
 }

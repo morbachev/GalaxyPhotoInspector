@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -23,23 +24,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
-import com.morbee.galaxyphotoinspector.data.saf.ReadOnlyOpenDocumentTree
+import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisPhase
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
+import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidateGroup
 import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidates
-import com.morbee.galaxyphotoinspector.domain.model.TreeReference
-import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun GalleryRoute(
@@ -47,27 +61,21 @@ fun GalleryRoute(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val refreshCoordinator = remember { FolderPickerRefreshCoordinator() }
-    val folderLauncher = rememberLauncherForActivityResult(ReadOnlyOpenDocumentTree()) { uri ->
-        refreshCoordinator.onPickerResult()
-        if (uri == null) {
-            viewModel.refresh()
-        } else {
-            viewModel.selectFolder(TreeReference(uri.toString()))
-        }
+    val folderLauncher = rememberLauncherForActivityResult(OpenDocumentTreeGrant()) { access ->
+        if (access != null) viewModel.selectFolder(access)
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (refreshCoordinator.shouldRefreshOnResume()) viewModel.refresh()
+    LaunchedEffect(viewModel) {
+        viewModel.initialize()
     }
 
     GalleryScreen(
         uiState = uiState,
         onSelectFolder = {
-            refreshCoordinator.onPickerStarted()
-            folderLauncher.launch(uiState.selectedTree?.value?.let(Uri::parse))
+            folderLauncher.launch(uiState.folderAccess?.tree?.value?.let(Uri::parse))
         },
-        onRetry = viewModel::refresh,
+        onUpdate = viewModel::update,
+        onCancel = viewModel::cancelAnalysis,
         modifier = modifier,
     )
 }
@@ -77,136 +85,213 @@ fun GalleryRoute(
 fun GalleryScreen(
     uiState: GalleryUiState,
     onSelectFolder: () -> Unit,
-    onRetry: () -> Unit,
+    onUpdate: () -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
+    var duplicateCategory by rememberSaveable { mutableStateOf(DuplicateCategory.FILENAME) }
+    var selectedGroupIndex by rememberSaveable { mutableIntStateOf(0) }
+    var detailLimit by rememberSaveable { mutableIntStateOf(INITIAL_DETAIL_LIMIT) }
+
+    LaunchedEffect(uiState.folderAccess?.tree, uiState.snapshot) {
+        view = GalleryView.OVERVIEW
+        detailLimit = INITIAL_DETAIL_LIMIT
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.inspector_title)) }) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        if (uiState.isUpdating) {
+                            stringResource(R.string.updating_title)
+                        } else {
+                            titleFor(view, duplicateCategory)
+                        }
+                    )
+                },
+                navigationIcon = {
+                    if (view != GalleryView.OVERVIEW) {
+                        TextButton(onClick = {
+                            view = if (view == GalleryView.DUPLICATE_DETAIL) {
+                                GalleryView.DUPLICATE_GROUPS
+                            } else {
+                                GalleryView.OVERVIEW
+                            }
+                        }) {
+                            Text(stringResource(R.string.back))
+                        }
+                    }
+                },
+            )
+        },
     ) { innerPadding ->
-        GalleryContent(
-            uiState = uiState,
-            onSelectFolder = onSelectFolder,
-            onRetry = onRetry,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-        )
+        ) {
+            if (uiState.isAnalyzing) {
+                AnalysisProgressBanner(uiState, onCancel)
+            }
+            GalleryBody(
+                uiState = uiState,
+                view = view,
+                duplicateCategory = duplicateCategory,
+                selectedGroupIndex = selectedGroupIndex,
+                detailLimit = detailLimit,
+                onSelectFolder = onSelectFolder,
+                onUpdate = onUpdate,
+                onOpenMotion = { view = GalleryView.MOTION },
+                onOpenCompression = { view = GalleryView.COMPRESSION },
+                onOpenDuplicate = { category ->
+                    duplicateCategory = category
+                    view = GalleryView.DUPLICATE_GROUPS
+                },
+                onOpenGroup = { index ->
+                    selectedGroupIndex = index
+                    detailLimit = INITIAL_DETAIL_LIMIT
+                    view = GalleryView.DUPLICATE_DETAIL
+                },
+                onShowMore = { detailLimit += DETAIL_PAGE_SIZE },
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
 @Composable
-private fun GalleryContent(
+private fun GalleryBody(
     uiState: GalleryUiState,
+    view: GalleryView,
+    duplicateCategory: DuplicateCategory,
+    selectedGroupIndex: Int,
+    detailLimit: Int,
     onSelectFolder: () -> Unit,
-    onRetry: () -> Unit,
+    onUpdate: () -> Unit,
+    onOpenMotion: () -> Unit,
+    onOpenCompression: () -> Unit,
+    onOpenDuplicate: (DuplicateCategory) -> Unit,
+    onOpenGroup: (Int) -> Unit,
+    onShowMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
-        uiState.isCheckingSelection -> CenteredMessage(modifier) {
+        uiState.isInitializing -> CenteredMessage(modifier) {
             CircularProgressIndicator()
-            Text(stringResource(R.string.checking_folder_selection))
+            Text(stringResource(R.string.loading_cached_analysis))
         }
 
-        uiState.selectedTree == null -> CenteredMessage(modifier) {
+        uiState.folderAccess == null -> CenteredMessage(modifier) {
             Text(
                 text = stringResource(R.string.folder_not_selected_title),
                 style = MaterialTheme.typography.headlineSmall,
             )
             Text(stringResource(R.string.folder_not_selected_description))
-            uiState.error?.let { Text(errorMessage(it), color = MaterialTheme.colorScheme.error) }
-            Button(onClick = onSelectFolder) {
-                Text(stringResource(R.string.select_folder))
-            }
+            uiState.error?.let { ErrorText(it) }
+            Button(onClick = onSelectFolder) { Text(stringResource(R.string.select_folder)) }
         }
 
-        else -> InspectionContent(
+        view == GalleryView.OVERVIEW -> OverviewScreen(
             uiState = uiState,
             onSelectFolder = onSelectFolder,
-            onRetry = onRetry,
+            onUpdate = onUpdate,
+            onOpenMotion = onOpenMotion,
+            onOpenCompression = onOpenCompression,
+            onOpenDuplicate = onOpenDuplicate,
+            modifier = modifier,
+        )
+
+        uiState.snapshot == null -> CenteredMessage(modifier) {
+            Text(stringResource(R.string.no_analysis_cache))
+            Button(onClick = onUpdate) { Text(stringResource(R.string.start_analysis)) }
+        }
+
+        view == GalleryView.MOTION -> MotionPhotoScreen(uiState.snapshot, modifier)
+        view == GalleryView.COMPRESSION -> CompressionCandidateScreen(uiState.snapshot, modifier)
+        view == GalleryView.DUPLICATE_GROUPS -> DuplicateGroupScreen(
+            groups = uiState.snapshot.duplicates.groups(duplicateCategory),
+            onOpenGroup = onOpenGroup,
+            modifier = modifier,
+        )
+
+        else -> DuplicateDetailScreen(
+            group = uiState.snapshot.duplicates.groups(duplicateCategory)
+                .getOrNull(selectedGroupIndex),
+            limit = detailLimit,
+            onShowMore = onShowMore,
             modifier = modifier,
         )
     }
 }
 
 @Composable
-private fun InspectionContent(
+private fun OverviewScreen(
     uiState: GalleryUiState,
     onSelectFolder: () -> Unit,
-    onRetry: () -> Unit,
+    onUpdate: () -> Unit,
+    onOpenMotion: () -> Unit,
+    onOpenCompression: () -> Unit,
+    onOpenDuplicate: (DuplicateCategory) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val filenameTitle = stringResource(R.string.filename_candidate_title)
-    val filenameDescription = stringResource(R.string.filename_candidate_description)
-    val sizeTitle = stringResource(R.string.size_candidate_title)
-    val sizeDescription = stringResource(R.string.size_candidate_description)
-    val highConfidenceTitle = stringResource(R.string.high_confidence_candidate_title)
-    val highConfidenceDescription = stringResource(R.string.high_confidence_candidate_description)
+    val snapshot = uiState.snapshot
     LazyColumn(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             SelectedFolderCard(
-                folderName = uiState.selectedFolderName,
+                folderName = snapshot?.inspection?.folderName ?: uiState.folderAccess?.displayName,
+                canWrite = uiState.folderAccess?.canWrite == true,
                 onSelectFolder = onSelectFolder,
+                onUpdate = onUpdate,
+                updateEnabled = !uiState.isAnalyzing,
             )
         }
-
-        if (uiState.isLoading && !uiState.hasInspected) {
+        uiState.error?.let { error -> item { StatusCard { ErrorText(error) } } }
+        if (uiState.wasCancelled) {
+            item { StatusCard { Text(stringResource(R.string.analysis_cancelled)) } }
+        }
+        if (snapshot == null) {
             item {
-                CenteredMessage(Modifier.fillParentMaxHeight(0.6f)) {
-                    CircularProgressIndicator()
-                    Text(stringResource(R.string.inspecting_metadata))
-                }
-            }
-        } else if (uiState.error != null) {
-            item {
-                CenteredMessage(Modifier.fillParentMaxHeight(0.6f)) {
-                    Text(errorMessage(uiState.error), color = MaterialTheme.colorScheme.error)
-                    Button(
-                        onClick = if (uiState.error == GalleryError.LOCAL_FOLDER_REQUIRED) {
-                            onSelectFolder
-                        } else {
-                            onRetry
-                        }
-                    ) {
-                        Text(
-                            if (uiState.error == GalleryError.LOCAL_FOLDER_REQUIRED) {
-                                stringResource(R.string.select_folder_again)
-                            } else {
-                                stringResource(R.string.retry)
-                            }
-                        )
+                StatusCard {
+                    Text(stringResource(R.string.no_analysis_cache))
+                    if (!uiState.isAnalyzing) {
+                        Button(onClick = onUpdate) { Text(stringResource(R.string.start_analysis)) }
                     }
                 }
             }
-        } else if (uiState.hasInspected) {
+        } else {
+            item { AnalysisSummaryCard(snapshot) }
+            item { MotionSummaryCard(snapshot, onOpenMotion) }
+            item { CompressionSummaryCard(snapshot, onOpenCompression) }
             item {
-                Text(
-                    text = stringResource(R.string.metadata_photo_count, uiState.photoCount),
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
+                DuplicateSummaryCard(
+                    category = DuplicateCategory.FILENAME,
+                    count = snapshot.duplicates.filenameCandidates.size,
+                    onOpen = onOpenDuplicate,
                 )
             }
-            candidateSection(
-                title = filenameTitle,
-                description = filenameDescription,
-                groups = uiState.candidates.filenameCandidates,
-            )
-            candidateSection(
-                title = sizeTitle,
-                description = sizeDescription,
-                groups = uiState.candidates.exactSizeCandidates,
-            )
-            candidateSection(
-                title = highConfidenceTitle,
-                description = highConfidenceDescription,
-                groups = uiState.candidates.highConfidenceCandidates,
-            )
+            item {
+                DuplicateSummaryCard(
+                    category = DuplicateCategory.SIZE,
+                    count = snapshot.duplicates.exactSizeCandidates.size,
+                    onOpen = onOpenDuplicate,
+                )
+            }
+            item {
+                DuplicateSummaryCard(
+                    category = DuplicateCategory.HIGH_CONFIDENCE,
+                    count = snapshot.duplicates.highConfidenceCandidates.size,
+                    onOpen = onOpenDuplicate,
+                )
+            }
             item {
                 Text(
-                    text = stringResource(R.string.read_only_notice),
+                    text = stringResource(R.string.no_automatic_changes_notice),
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -216,40 +301,258 @@ private fun InspectionContent(
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.candidateSection(
-    title: String,
-    description: String,
-    groups: List<DuplicateCandidateGroup>,
-) {
-    item {
-        Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
-            Text(description, style = MaterialTheme.typography.bodySmall)
-            Text(
-                stringResource(R.string.candidate_group_count, groups.size),
-                style = MaterialTheme.typography.labelLarge,
-            )
+@Composable
+private fun MotionPhotoScreen(snapshot: AnalysisSnapshot, modifier: Modifier = Modifier) {
+    var motionOnly by rememberSaveable { mutableStateOf(true) }
+    val photos by produceState(
+        initialValue = emptyList(),
+        key1 = snapshot,
+        key2 = motionOnly,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            snapshot.inspection.photos.filter {
+                !motionOnly || it.motionPhotoStatus == MotionPhotoStatus.MOTION
+            }
         }
     }
-    if (groups.isEmpty()) {
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    stringResource(
+                        R.string.motion_summary_line,
+                        snapshot.motionSummary.count,
+                        formatFileSize(snapshot.motionSummary.totalFileBytes),
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    stringResource(
+                        R.string.motion_part_summary,
+                        formatFileSize(snapshot.motionSummary.estimatedMotionBytes),
+                    )
+                )
+                FilterChip(
+                    selected = motionOnly,
+                    onClick = { motionOnly = !motionOnly },
+                    label = { Text(stringResource(R.string.motion_only_filter)) },
+                )
+            }
+        }
+        if (photos.isEmpty()) {
+            item { EmptyListText() }
+        } else {
+            items(photos, key = PhotoMetadata::documentId) { photo ->
+                MotionPhotoCard(photo)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompressionCandidateScreen(
+    snapshot: AnalysisSnapshot,
+    modifier: Modifier = Modifier,
+) {
+    var includeOther by rememberSaveable { mutableStateOf(true) }
+    var includeUnknown by rememberSaveable { mutableStateOf(true) }
+    var thresholdMiB by rememberSaveable { mutableIntStateOf(DEFAULT_THRESHOLD_MIB) }
+    val filter = CompressionFilter(includeOther, includeUnknown, thresholdMiB)
+    val photos by produceState<List<PhotoMetadata>>(
+        initialValue = emptyList(),
+        key1 = snapshot,
+        key2 = filter,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val threshold = thresholdMiB * 1024L * 1024L
+            snapshot.inspection.photos.asSequence()
+                .filter { (it.sizeBytes ?: -1L) >= threshold }
+                .filter {
+                    (includeOther && it.deviceOrigin == DeviceOrigin.OTHER_DEVICE) ||
+                        (includeUnknown && it.deviceOrigin == DeviceOrigin.UNKNOWN)
+                }
+                .sortedByDescending { it.sizeBytes ?: -1L }
+                .toList()
+        }
+    }
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.compression_candidate_explanation))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = includeOther,
+                        onClick = { includeOther = !includeOther },
+                        label = { Text(stringResource(R.string.other_device_filter)) },
+                    )
+                    FilterChip(
+                        selected = includeUnknown,
+                        onClick = { includeUnknown = !includeUnknown },
+                        label = { Text(stringResource(R.string.no_exif_device_filter)) },
+                    )
+                }
+                Text(stringResource(R.string.minimum_size_filter))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    THRESHOLD_CHOICES.forEach { choice ->
+                        FilterChip(
+                            selected = thresholdMiB == choice,
+                            onClick = { thresholdMiB = choice },
+                            label = { Text("${choice}MiB") },
+                        )
+                    }
+                }
+                Text(stringResource(R.string.candidate_file_count, photos.size))
+            }
+        }
+        if (photos.isEmpty()) {
+            item { EmptyListText() }
+        } else {
+            items(photos, key = PhotoMetadata::documentId) { photo ->
+                CompressionCandidateCard(photo)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicateGroupScreen(
+    groups: List<DuplicateCandidateGroup>,
+    onOpenGroup: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text(
-                text = stringResource(R.string.no_candidates),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                text = stringResource(R.string.candidate_group_count, groups.size),
+                modifier = Modifier.padding(16.dp),
+                style = MaterialTheme.typography.titleMedium,
             )
         }
-    } else {
-        items(groups) { group -> CandidateGroupCard(group) }
+        if (groups.isEmpty()) {
+            item { EmptyListText() }
+        } else {
+            items(groups.size) { index ->
+                val group = groups[index]
+                Card(
+                    onClick = { onOpenGroup(index) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            stringResource(R.string.candidate_file_count, group.files.size),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            group.files.firstOrNull()?.displayName.orEmpty(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            stringResource(R.string.open_group_detail),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicateDetailScreen(
+    group: DuplicateCandidateGroup?,
+    limit: Int,
+    onShowMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (group == null) {
+        CenteredMessage(modifier) { Text(stringResource(R.string.group_not_found)) }
+        return
+    }
+    val visibleFiles = remember(group, limit) { group.files.take(limit) }
+    LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text(
+                text = stringResource(
+                    R.string.detail_display_count,
+                    visibleFiles.size,
+                    group.files.size,
+                ),
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        items(visibleFiles, key = PhotoMetadata::documentId) { photo ->
+            BasicPhotoCard(photo)
+        }
+        if (visibleFiles.size < group.files.size) {
+            item {
+                Button(
+                    onClick = onShowMore,
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Text(stringResource(R.string.show_more))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit) {
+    val progress = uiState.progress
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator()
+            Column(modifier = Modifier.weight(1f)) {
+                Text(progress?.phase?.displayName() ?: stringResource(R.string.analysis_in_progress))
+                if (progress != null) {
+                    Text(
+                        if (progress.total == null) {
+                            stringResource(
+                                R.string.discovery_progress,
+                                progress.completed,
+                                progress.discoveredPhotos,
+                                progress.skipped,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.analysis_progress_count,
+                                progress.completed,
+                                progress.total,
+                                progress.skipped,
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+        }
     }
 }
 
 @Composable
 private fun SelectedFolderCard(
     folderName: String?,
+    canWrite: Boolean,
     onSelectFolder: () -> Unit,
+    onUpdate: () -> Unit,
+    updateEnabled: Boolean,
 ) {
     Surface(
         modifier = Modifier
@@ -258,7 +561,10 @@ private fun SelectedFolderCard(
         color = MaterialTheme.colorScheme.secondaryContainer,
         shape = RoundedCornerShape(16.dp),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Text(
                 text = stringResource(
                     R.string.current_folder,
@@ -267,36 +573,143 @@ private fun SelectedFolderCard(
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(stringResource(R.string.selected_tree_scope))
-            TextButton(
-                onClick = onSelectFolder,
+            Text(
+                if (canWrite) {
+                    stringResource(R.string.write_grant_available)
+                } else {
+                    stringResource(R.string.write_grant_unavailable)
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
                 modifier = Modifier.align(Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(stringResource(R.string.change_folder))
+                TextButton(onClick = onSelectFolder) {
+                    Text(stringResource(R.string.change_folder))
+                }
+                Button(onClick = onUpdate, enabled = updateEnabled) {
+                    Text(stringResource(R.string.update_analysis))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CandidateGroupCard(group: DuplicateCandidateGroup) {
+private fun AnalysisSummaryCard(snapshot: AnalysisSnapshot) = StatusCard {
+    Text(
+        stringResource(R.string.analysis_result_title),
+        style = MaterialTheme.typography.titleLarge,
+    )
+    Text(stringResource(R.string.metadata_photo_count, snapshot.inspection.photos.size))
+    Text(stringResource(R.string.analyzed_at, formatTimestamp(snapshot.inspection.analyzedAtMillis)))
+    Text(stringResource(R.string.skipped_count, snapshot.inspection.skipped.total))
+}
+
+@Composable
+private fun MotionSummaryCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) = StatusCard {
+    Text(stringResource(R.string.motion_photo_title), style = MaterialTheme.typography.titleLarge)
+    Text(stringResource(R.string.motion_photo_count, snapshot.motionSummary.count))
+    Text(stringResource(R.string.total_file_size, formatFileSize(snapshot.motionSummary.totalFileBytes)))
+    Text(
+        stringResource(
+            R.string.estimated_motion_size,
+            formatFileSize(snapshot.motionSummary.estimatedMotionBytes),
+        )
+    )
+    TextButton(onClick = onOpen) { Text(stringResource(R.string.open_list)) }
+}
+
+@Composable
+private fun CompressionSummaryCard(snapshot: AnalysisSnapshot, onOpen: () -> Unit) = StatusCard {
+    Text(
+        stringResource(R.string.compression_candidate_title),
+        style = MaterialTheme.typography.titleLarge,
+    )
+    Text(
+        stringResource(
+            R.string.default_compression_candidate_count,
+            snapshot.defaultCompressionCandidateCount,
+        )
+    )
+    Text(stringResource(R.string.compression_candidate_warning))
+    TextButton(onClick = onOpen) { Text(stringResource(R.string.open_list)) }
+}
+
+@Composable
+private fun DuplicateSummaryCard(
+    category: DuplicateCategory,
+    count: Int,
+    onOpen: (DuplicateCategory) -> Unit,
+) = StatusCard {
+    Text(category.displayName(), style = MaterialTheme.typography.titleLarge)
+    Text(stringResource(R.string.candidate_group_count, count))
+    Text(stringResource(R.string.duplicate_not_definitive))
+    TextButton(onClick = { onOpen(category) }) { Text(stringResource(R.string.open_group_list)) }
+}
+
+@Composable
+private fun MotionPhotoCard(photo: PhotoMetadata) = StatusCard {
+    Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
+    Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
+    MetadataLine(stringResource(R.string.motion_status), photo.motionPhotoStatus.displayName())
+    MetadataLine(stringResource(R.string.total_size), formatFileSize(photo.sizeBytes))
+    MetadataLine(stringResource(R.string.still_part), formatFileSize(photo.estimatedStillBytes))
+    MetadataLine(stringResource(R.string.motion_part), formatFileSize(photo.estimatedMotionBytes))
+}
+
+@Composable
+private fun CompressionCandidateCard(photo: PhotoMetadata) = StatusCard {
+    Text(stringResource(R.string.compression_candidate_badge), fontWeight = FontWeight.Bold)
+    Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
+    MetadataLine(stringResource(R.string.file_size), formatFileSize(photo.sizeBytes))
+    MetadataLine(stringResource(R.string.resolution), formatResolution(photo))
+    MetadataLine(stringResource(R.string.mime_type), photo.mimeType)
+    MetadataLine(stringResource(R.string.exif_make), photo.exifMake ?: stringResource(R.string.unknown))
+    MetadataLine(stringResource(R.string.exif_model), photo.exifModel ?: stringResource(R.string.unknown))
+    MetadataLine(stringResource(R.string.captured_at), photo.capturedAt ?: stringResource(R.string.unknown))
+    MetadataLine(stringResource(R.string.device_origin), photo.deviceOrigin.displayName())
+}
+
+@Composable
+private fun BasicPhotoCard(photo: PhotoMetadata) = StatusCard {
+    Text(photo.displayName, style = MaterialTheme.typography.titleMedium)
+    Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
+    Text(formatFileSize(photo.sizeBytes))
+}
+
+@Composable
+private fun MetadataLine(label: String, value: String) {
+    Text("$label: $value", style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun StatusCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = stringResource(R.string.candidate_file_count, group.files.size),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            group.files.forEachIndexed { index, photo ->
-                if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Text(photo.displayName, style = MaterialTheme.typography.bodyLarge)
-                Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
-                Text(formatFileSize(photo.sizeBytes), style = MaterialTheme.typography.labelMedium)
-            }
-        }
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            content = content,
+        )
     }
+}
+
+@Composable
+private fun ErrorText(error: GalleryError) {
+    Text(error.displayName(), color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun EmptyListText() {
+    Text(
+        text = stringResource(R.string.no_candidates),
+        modifier = Modifier.padding(16.dp),
+    )
 }
 
 @Composable
@@ -313,10 +726,50 @@ private fun CenteredMessage(
 }
 
 @Composable
-private fun errorMessage(error: GalleryError): String = when (error) {
+private fun titleFor(view: GalleryView, category: DuplicateCategory): String = when (view) {
+    GalleryView.OVERVIEW -> stringResource(R.string.inspector_title)
+    GalleryView.MOTION -> stringResource(R.string.motion_photo_title)
+    GalleryView.COMPRESSION -> stringResource(R.string.compression_candidate_title)
+    GalleryView.DUPLICATE_GROUPS -> category.displayName()
+    GalleryView.DUPLICATE_DETAIL -> stringResource(R.string.duplicate_group_detail)
+}
+
+@Composable
+private fun DuplicateCategory.displayName(): String = when (this) {
+    DuplicateCategory.FILENAME -> stringResource(R.string.filename_candidate_title)
+    DuplicateCategory.SIZE -> stringResource(R.string.size_candidate_title)
+    DuplicateCategory.HIGH_CONFIDENCE -> stringResource(R.string.high_confidence_candidate_title)
+}
+
+@Composable
+private fun MotionPhotoStatus.displayName(): String = when (this) {
+    MotionPhotoStatus.MOTION -> stringResource(R.string.motion_status_motion)
+    MotionPhotoStatus.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
+    MotionPhotoStatus.UNKNOWN -> stringResource(R.string.unknown)
+}
+
+@Composable
+private fun DeviceOrigin.displayName(): String = when (this) {
+    DeviceOrigin.CURRENT_DEVICE -> stringResource(R.string.current_device)
+    DeviceOrigin.OTHER_DEVICE -> stringResource(R.string.other_device)
+    DeviceOrigin.UNKNOWN -> stringResource(R.string.unknown)
+}
+
+@Composable
+private fun GalleryError.displayName(): String = when (this) {
     GalleryError.ACCESS_LOST -> stringResource(R.string.folder_access_lost)
     GalleryError.SCAN_FAILED -> stringResource(R.string.folder_inspection_failed)
+    GalleryError.CACHE_FAILED -> stringResource(R.string.cache_load_failed)
     GalleryError.LOCAL_FOLDER_REQUIRED -> stringResource(R.string.local_folder_required)
+}
+
+@Composable
+private fun AnalysisPhase.displayName(): String = when (this) {
+    AnalysisPhase.LOADING_CACHE -> stringResource(R.string.phase_loading_cache)
+    AnalysisPhase.DISCOVERING -> stringResource(R.string.phase_discovering)
+    AnalysisPhase.ANALYZING_CONTENT -> stringResource(R.string.phase_analyzing)
+    AnalysisPhase.CLASSIFYING -> stringResource(R.string.phase_classifying)
+    AnalysisPhase.SAVING_CACHE -> stringResource(R.string.phase_saving)
 }
 
 internal fun formatFileSize(sizeBytes: Long?): String {
@@ -329,21 +782,42 @@ internal fun formatFileSize(sizeBytes: Long?): String {
     return "%.1f GiB".format(Locale.JAPAN, mib / 1_024.0)
 }
 
-@Preview(showBackground = true)
-@Composable
-private fun GalleryScreenPreview() {
-    GalaxyPhotoInspectorTheme {
-        GalleryScreen(
-            uiState = GalleryUiState(
-                isCheckingSelection = false,
-                selectedTree = TreeReference("content://local/tree/example"),
-                selectedFolderName = "Camera",
-                hasInspected = true,
-                photoCount = 0,
-                candidates = DuplicateCandidates(),
-            ),
-            onSelectFolder = {},
-            onRetry = {},
-        )
-    }
+private fun formatResolution(photo: PhotoMetadata): String =
+    if (photo.width == null || photo.height == null) "不明" else "${photo.width} × ${photo.height}"
+
+private fun formatTimestamp(timestamp: Long): String {
+    if (timestamp <= 0L) return "不明"
+    return TIMESTAMP_FORMATTER.format(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
 }
+
+private fun DuplicateCandidates.groups(category: DuplicateCategory) = when (category) {
+    DuplicateCategory.FILENAME -> filenameCandidates
+    DuplicateCategory.SIZE -> exactSizeCandidates
+    DuplicateCategory.HIGH_CONFIDENCE -> highConfidenceCandidates
+}
+
+private enum class GalleryView {
+    OVERVIEW,
+    MOTION,
+    COMPRESSION,
+    DUPLICATE_GROUPS,
+    DUPLICATE_DETAIL,
+}
+
+private enum class DuplicateCategory {
+    FILENAME,
+    SIZE,
+    HIGH_CONFIDENCE,
+}
+
+private data class CompressionFilter(
+    val includeOther: Boolean,
+    val includeUnknown: Boolean,
+    val thresholdMiB: Int,
+)
+
+private val THRESHOLD_CHOICES = listOf(5, 10, 25, 50)
+private val TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private const val DEFAULT_THRESHOLD_MIB = 10
+private const val INITIAL_DETAIL_LIMIT = 200
+private const val DETAIL_PAGE_SIZE = 200

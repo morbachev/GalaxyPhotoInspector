@@ -1,21 +1,23 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
-import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidates
-import com.morbee.galaxyphotoinspector.domain.model.TreeReference
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
+import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 
 data class GalleryUiState(
-    val isCheckingSelection: Boolean = true,
-    val selectedTree: TreeReference? = null,
-    val selectedFolderName: String? = null,
-    val isLoading: Boolean = false,
-    val hasInspected: Boolean = false,
-    val photoCount: Int = 0,
-    val candidates: DuplicateCandidates = DuplicateCandidates(),
+    val isInitializing: Boolean = true,
+    val folderAccess: FolderAccess? = null,
+    val snapshot: AnalysisSnapshot? = null,
+    val isAnalyzing: Boolean = false,
+    val isUpdating: Boolean = false,
+    val progress: AnalysisProgress? = null,
     val error: GalleryError? = null,
+    val wasCancelled: Boolean = false,
 )
 
 enum class GalleryError {
     ACCESS_LOST,
     SCAN_FAILED,
+    CACHE_FAILED,
     LOCAL_FOLDER_REQUIRED,
 }

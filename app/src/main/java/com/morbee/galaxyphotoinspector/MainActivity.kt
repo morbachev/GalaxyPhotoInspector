@@ -1,21 +1,35 @@
 package com.morbee.galaxyphotoinspector
 
 import android.os.Bundle
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.morbee.galaxyphotoinspector.data.cache.SQLiteAnalysisCache
+import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.data.saf.SafFolderSelectionStore
 import com.morbee.galaxyphotoinspector.data.saf.SafPhotoTreeRepository
+import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
+import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.ui.gallery.GalleryRoute
 import com.morbee.galaxyphotoinspector.ui.gallery.GalleryViewModel
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
 
 class MainActivity : ComponentActivity() {
     private val galleryViewModel: GalleryViewModel by viewModels {
+        val selectionStore = SafFolderSelectionStore(applicationContext)
         GalleryViewModel.Factory(
-            photoTreeRepository = SafPhotoTreeRepository(contentResolver),
-            folderSelectionStore = SafFolderSelectionStore(applicationContext),
+            analysisEngine = FolderAnalysisEngine(
+                photoTreeRepository = SafPhotoTreeRepository(contentResolver),
+                photoContentAnalyzer = AndroidPhotoContentAnalyzer(contentResolver),
+                analysisCache = SQLiteAnalysisCache(applicationContext),
+            ),
+            folderSelectionStore = selectionStore,
+            currentDevice = DeviceIdentity(
+                manufacturer = Build.MANUFACTURER,
+                model = Build.MODEL,
+            ),
         )
     }
 
