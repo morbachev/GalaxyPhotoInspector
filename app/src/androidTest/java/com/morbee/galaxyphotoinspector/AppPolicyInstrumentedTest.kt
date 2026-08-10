@@ -52,6 +52,10 @@ class AppPolicyInstrumentedTest {
 
         assertTrue("Forbidden components: $forbiddenComponents", forbiddenComponents.isEmpty())
         assertEquals(
+            EXPECTED_COMPONENTS,
+            components.map { it.type to it.name }.toSet(),
+        )
+        assertEquals(
             setOf("com.morbee.galaxyphotoinspector.MainActivity"),
             components.filter(Component::exported).map(Component::name).toSet(),
         )
@@ -159,7 +163,13 @@ class AppPolicyInstrumentedTest {
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.READ_MEDIA_IMAGES",
             "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_AUDIO",
             "android.permission.WRITE_EXTERNAL_STORAGE",
+            "android.permission.MANAGE_EXTERNAL_STORAGE",
+            "android.permission.MANAGE_MEDIA",
+            "android.permission.ACCESS_MEDIA_LOCATION",
+            "android.permission.QUERY_ALL_PACKAGES",
         )
         private val ALLOWED_PERMISSIONS = setOf(
             "com.morbee.galaxyphotoinspector.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
@@ -168,6 +178,10 @@ class AppPolicyInstrumentedTest {
             "androidx.compose.ui.tooling.PreviewActivity",
             "androidx.activity.ComponentActivity",
             "androidx.profileinstaller.ProfileInstallReceiver",
+        )
+        private val EXPECTED_COMPONENTS = setOf(
+            "activity" to "com.morbee.galaxyphotoinspector.MainActivity",
+            "provider" to "androidx.startup.InitializationProvider",
         )
         private val BACKUP_SECTIONS = setOf(
             "cloud-backup",

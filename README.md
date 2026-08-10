@@ -10,15 +10,20 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - EXIFから解像度、Make、Model、撮影日時を取得する。
 - 実行端末の `Build.MANUFACTURER` / `Build.MODEL` とEXIFを正規化比較し、「現在端末」「現在端末以外」「UNKNOWN」に分類する。
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
-- Android Motion Photo FormatのXMPと末尾動画シグネチャを確認し、`MOTION` / `NOT MOTION` / `UNKNOWN` に分類する。
+- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT MOTION` / `UNKNOWN` に分類する。
 - Motion Photo件数、ファイル総容量、静止画部分とMotion部分の推定容量を表示する。
 - 類似ファイル名、同一サイズ、類似名と同一サイズの3種類を「重複候補」として表示する。
 - 解析を手動更新・キャンセルし、進捗とスキップ件数を表示する。
 - 必要最小限の解析メタデータをアプリ内部のSQLiteへ保存し、次回起動時は保存結果を表示する。
+- Motion Photo一覧、圧縮候補一覧、重複候補グループ詳細で、ユーザーが写真を1件ずつ削除対象として選択する。
+- アプリ内で対象件数を再確認した後、Android OS標準の `MediaStore.createDeleteRequest()` 確認画面を表示する。
+- OS側でユーザーが許可した場合だけ、選択した写真を削除し、その後に選択フォルダを再解析する。
 
 ## 現在できないこと
 
-- 写真の削除、上書き、移動、リネーム、コピー、共有。
+- 写真の自動削除、条件一致による一括自動削除、バックグラウンド削除。
+- 写真の上書き、移動、リネーム、コピー、共有。
+- SAF Document URIをMediaStore URIへ安全に変換できない写真の削除。
 - Motion Photoの静止画化。
 - 画像の圧縮・変換。
 - ハッシュまたは画素内容による完全な重複判定。
@@ -38,11 +43,23 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 
 キャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
 
-## SAFによるWRITE grant
+## SAF grantと削除時の書き込み能力
 
-将来の「ユーザーが選択した写真を、ユーザーが選択した別フォルダへコピーする」機能に備え、フォルダ選択時にSAFの一時的・永続的なWRITE URI grantも要求します。プロバイダがWRITEを付与しない場合でも、現在の読み取り解析は利用できます。
+フォルダ選択時は永続READ URI grantだけを要求します。WRITE URI grantは要求・保存しません。旧バージョンで保存されていたWRITE grantが見つかった場合は、READ grantを維持したままWRITE grantだけを解放します。
 
-現時点の本番ソースには、写真へ書き込む処理や `createDocument`、`deleteDocument`、`renameDocument`、`moveDocument`、出力ストリーム処理はありません。WRITE grantは能力として保持するだけです。将来も書き込みはユーザーが明示実行する「別フォルダへのコピー」に限定し、元ファイルの削除・上書き・移動・リネームには使用しません。
+通常解析は `openFileDescriptor(..., "r", ...)` とメタデータqueryだけを使用し、SAF WRITE grantを使用しません。本番ソースには `createDocument`、`deleteDocument`、`renameDocument`、`moveDocument`、出力ストリーム、ファイルパスによる削除はありません。
+
+明示削除ではSAFの削除APIを使用せず、選択済みDocument URIを `MediaStore.getMediaUri()` で同じ実体のMediaStore URIへ変換します。変換できない項目は削除不能として拒否します。変換できた項目だけについて `MediaStore.createDeleteRequest()` を1回呼び、Android OSの確認画面を必ず経由します。削除に必要な能力はこのOS確認の瞬間だけに限定され、OS確認を回避するフォールバックはありません。
+
+### 写真を変更し得るコードの境界
+
+- `data/deletion/PhotoDeletionCoordinator.kt` だけがMediaStore削除確認APIへ到達できる。
+- `MediaStore.getMediaUri()` は上記ファイルに1か所だけ存在する。
+- `MediaStore.createDeleteRequest()` は上記ファイルに1か所だけ存在する。
+- `ContentResolver.delete()`、`DocumentsContract.deleteDocument()`、`File.delete()`、`Files.delete()` は使用しない。
+- 解析Repository、EXIF/XMP解析、重複判定、SQLiteキャッシュから削除コンポーネントを参照しない。
+
+ビルド時検査は、MediaStore利用をこの専用ファイルの上記2 APIとauthority確認だけに限定し、呼び出し数も検査します。
 
 ## データを外部送信しないこと
 
@@ -50,6 +67,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - Analytics、Telemetry、広告SDK、クラッシュ送信、リモート設定を導入しない。
 - 写真、URI、ファイル名、EXIF、XMP、解析結果を外部へ送信しない。
 - 他アプリへの共有IntentやFileProviderを持たない。
+- `ACTION_SEND` / `ACTION_SEND_MULTIPLE` を使用しない。
 - ログへ写真名、URI、実パスを出力しない。
 
 ビルド時に、マージ済みManifestの権限・exported component allow-listと、本番ソースの写真変更・共有・MediaStore全件走査・ネットワークAPI禁止を検査します。
@@ -59,17 +77,20 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - SAFとEXIF/XMPのストレージI/OはIO dispatcherで実行する。
 - 重複候補分類と大規模フィルタ・ソートはDefault dispatcherで実行する。
 - Coroutine cancellationとSAFの `CancellationSignal` を伝播する。
+- SQLite読込・保存では256件ごととtransaction commit直前にキャンセルを確認し、キャンセルされた保存transactionをrollbackする。
 - 画面は「概要 → グループ一覧 → 詳細」の段階構造とし、一覧は `LazyColumn` で表示する。
 - 巨大な重複候補グループは最初の200件だけを表示し、ユーザー操作で200件ずつ追加する。
-- 10,000件の巨大グループと50,000件の解析結果を対象にしたJVMテストを含む。
+- 10,000件の巨大グループ、50,000件のキャッシュ読込、100,000件の重複分類を対象にしたJVMテストを含む。
+- 100,000件時に不要だったサイズ判定用の全件中間リストを作らず、巨大グループはin-placeで並べ替える。
+
+現状は `AnalysisSnapshot` が全写真メタデータと重複グループの参照をメモリに保持し、圧縮候補の並べ替えでも候補参照リストを作ります。今回の最小対策では写真オブジェクトの重複生成を避け、削除選択を最大2,000件のID集合に限定しました。将来、実測で100,000件規模の常用が必要になった場合は、SQLiteを単一のsource of truthとしてPaging 3でページ読込し、重複グループも集約テーブルから段階取得する設計へ移行します。
 
 ## 今後予定している機能
 
-1. ユーザーが検出結果から対象写真を選択する。
-2. ユーザーがSAFでコピー先フォルダを明示的に選択する。
-3. 元ファイルを変更せず、選択した写真をコピー先へ新規作成する。
-4. コピー先でMotion Photoの静止画化や画像圧縮を行う。
-5. コピー結果を検証したうえでユーザーへ報告する。
+1. ユーザーがSAFでコピー先フォルダを明示的に選択し、その操作時だけコピー先WRITE grantを要求する。
+2. 元ファイルを変更せず、選択した写真をコピー先へ新規作成する。
+3. コピー先でMotion Photoの静止画化や画像圧縮を行う。
+4. コピー結果を検証したうえでユーザーへ報告する。
 
 ## Release成果物
 
@@ -89,6 +110,11 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 選択フォルダ外を参照しないこと。
 - 端末再起動後もSAF永続権限と解析キャッシュを利用できること。
 - Samsung独自の端末移行機能でも解析キャッシュが転送されないこと。
+- 削除対象を複数選択すると、アプリ内画面に選択数・削除可能数・削除不能数が表示されること。
+- アプリ内確認後にAndroid OS標準の削除確認画面が必ず表示され、OS側でキャンセルすると写真が残ること。
+- OS側で許可した場合、チェックした写真だけが削除され、未選択写真は変更されず、解析結果が更新されること。
+- MediaStore URIへ変換できないDocument URIが「安全なOS確認付き削除を利用できない」ものとして拒否されること。
+- 削除後も上書き・移動・リネーム・コピー・共有・外部送信が発生しないこと。
 
 ## 技術構成
 

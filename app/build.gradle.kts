@@ -72,6 +72,15 @@ abstract class VerifyOfflineManifestTask : DefaultTask() {
             }
         }
 
+        val allowedComponents = setOf(
+            "activity" to "com.morbee.galaxyphotoinspector.MainActivity",
+            "provider" to "androidx.startup.InitializationProvider",
+        )
+        val actualComponents = components.map { it.tag to it.name }.toSet()
+        check(actualComponents == allowedComponents) {
+            "Component allow-list violation. Found: ${actualComponents.sortedBy { it.second }}"
+        }
+
         val forbiddenPresent = components
             .filter { it.name in forbiddenComponents || it.name.endsWith("FileProvider") }
             .map(Component::name)
@@ -83,6 +92,26 @@ abstract class VerifyOfflineManifestTask : DefaultTask() {
         val exportedComponents = components.filter(Component::exported).map(Component::name).toSet()
         check(exportedComponents == allowedExportedComponents) {
             "Exported component allow-list violation. Found: ${exportedComponents.sorted().joinToString()}"
+        }
+
+        check(document.getElementsByTagName("queries").length == 0) {
+            "Package visibility <queries> must not be present."
+        }
+        val forbiddenIntentActions = setOf(
+            "android.intent.action.SEND",
+            "android.intent.action.SEND_MULTIPLE",
+        )
+        val actions = document.getElementsByTagName("action")
+        val declaredActions = buildSet {
+            for (index in 0 until actions.length) {
+                val name = actions.item(index).attributes
+                    ?.getNamedItemNS(ANDROID_NAMESPACE, "name")
+                    ?.nodeValue
+                if (name != null) add(name)
+            }
+        }
+        check(declaredActions.intersect(forbiddenIntentActions).isEmpty()) {
+            "Sharing intent action present: ${declaredActions.intersect(forbiddenIntentActions)}"
         }
 
         val initializerNodes = document.getElementsByTagName("meta-data")
@@ -217,9 +246,15 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
             "getInstalledApplications(",
             "getInstalledPackages(",
             "java.net.",
+            "javax.net.",
+            "android.net.http.",
             "android.webkit.WebView",
+            "androidx.core.content.FileProvider",
             "okhttp3.",
             "retrofit2.",
+            "io.ktor.client.",
+            "com.google.firebase.",
+            "io.sentry.",
         )
         val sourceFiles = sourceDirectory.get().asFile.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
@@ -327,8 +362,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)

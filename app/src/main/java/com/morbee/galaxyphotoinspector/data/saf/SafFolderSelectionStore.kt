@@ -24,9 +24,19 @@ class SafFolderSelectionStore(
             preferences.edit().remove(KEY_TREE_URI).remove(KEY_DISPLAY_NAME).apply()
             return null
         }
+        if (permission.isWritePermission) {
+            try {
+                contentResolver.releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            } catch (_: SecurityException) {
+                // The provider may already have revoked this legacy write grant.
+            }
+        }
         return FolderAccess(
             tree = TreeReference(storedValue),
-            canWrite = permission.isWritePermission,
+            canWrite = false,
             displayName = preferences.getString(KEY_DISPLAY_NAME, null),
         )
     }
@@ -35,9 +45,7 @@ class SafFolderSelectionStore(
         val uri = Uri.parse(access.tree.value)
         if (!isSupportedLocalTreeUri(uri)) throw LocalFolderRequiredException()
 
-        val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            if (access.canWrite) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
-        contentResolver.takePersistableUriPermission(uri, takeFlags)
+        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         val previousValue = preferences.getString(KEY_TREE_URI, null)
         val saved = preferences.edit()
             .putString(KEY_TREE_URI, uri.toString())

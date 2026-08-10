@@ -2,6 +2,7 @@ package com.morbee.galaxyphotoinspector.data.metadata
 
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import java.io.ByteArrayInputStream
+import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -17,8 +18,6 @@ internal data class MotionPhotoResult(
 
 private data class MotionPhotoLayout(
     val primaryMime: String,
-    val primaryPadding: Long?,
-    val motionMime: String,
     val motionLengthBytes: Long,
 )
 
@@ -105,17 +104,14 @@ private object MotionPhotoXmpParser {
         if (motion.mime !in VIDEO_MIME_TYPES) return null
         if (!secondaryLengthsFitInLong(items.drop(1))) return null
 
-        val padding = when (primary.mime) {
-            "image/jpeg" -> primary.padding?.takeIf { it > 0L }
-                ?: if (primary.padding == null) null else return null
-            "image/heic", "image/avif" -> primary.padding?.takeIf { it == MPVD_HEADER_BYTES.toLong() }
-                ?: return null
+        when (primary.mime) {
+            "image/jpeg" -> if (primary.padding != null && primary.padding <= 0L) return null
+            "image/heic", "image/avif" ->
+                if (primary.padding != MPVD_HEADER_BYTES.toLong()) return null
             else -> return null
         }
         return MotionPhotoLayout(
             primaryMime = primary.mime,
-            primaryPadding = padding,
-            motionMime = motion.mime,
             motionLengthBytes = motionLength,
         )
     }
@@ -300,7 +296,7 @@ private fun secureDocumentBuilderFactory(): DocumentBuilderFactory =
     }
 
 private fun containsForbiddenXmlDeclaration(bytes: ByteArray): Boolean {
-    val ascii = bytes.toString(Charsets.UTF_8).uppercase()
+    val ascii = bytes.toString(Charsets.UTF_8).uppercase(Locale.ROOT)
     return "<!DOCTYPE" in ascii || "<!ENTITY" in ascii
 }
 

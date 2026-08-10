@@ -14,7 +14,6 @@ class OpenDocumentTreeGrant : ActivityResultContract<Uri?, FolderAccess?>() {
         Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
             )
@@ -28,7 +27,7 @@ class OpenDocumentTreeGrant : ActivityResultContract<Uri?, FolderAccess?>() {
         if (intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return null
         return FolderAccess(
             tree = TreeReference(uri.toString()),
-            canWrite = intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0,
+            canWrite = false,
             displayName = runCatching {
                 DocumentsContract.getTreeDocumentId(uri)
                     .substringAfterLast('/')

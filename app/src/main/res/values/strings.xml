@@ -11,8 +11,8 @@
     <string name="current_folder">選択中のフォルダ: %1$s</string>
     <string name="selected_folder_placeholder">選択したフォルダ</string>
     <string name="selected_tree_scope">このフォルダと配下だけを解析します。</string>
-    <string name="write_grant_available">SAF書き込み権限: 利用可能（通常解析では使用しません。削除はOS確認付きMediaStore要求だけを使用します）</string>
-    <string name="write_grant_unavailable">SAF書き込み権限: なし（現在の解析には影響しません）</string>
+    <string name="write_grant_available">SAF書き込み権限: 旧バージョンのgrantを解放中です（通常解析・削除には使用しません）</string>
+    <string name="write_grant_unavailable">SAF書き込み権限: なし（削除はAndroid OS確認付きMediaStore要求だけを使用します）</string>
     <string name="update_analysis">更新</string>
     <string name="start_analysis">解析を開始</string>
     <string name="loading_cached_analysis">保存済み解析結果を読み込んでいます</string>
