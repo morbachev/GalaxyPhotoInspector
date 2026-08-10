@@ -10,6 +10,7 @@ import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.FileAnalysisIssue
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.SkipSummary
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
@@ -182,9 +183,11 @@ private class CacheDatabaseHelper(context: Context, databaseName: String) : SQLi
                 $COL_HEIGHT INTEGER,
                 $COL_EXIF_MAKE TEXT,
                 $COL_EXIF_MODEL TEXT,
+                $COL_EXIF_SOFTWARE TEXT,
                 $COL_CAPTURED_AT TEXT,
                 $COL_DEVICE_ORIGIN TEXT NOT NULL,
                 $COL_MOTION_STATUS TEXT NOT NULL,
+                $COL_MOTION_REASON TEXT NOT NULL,
                 $COL_STILL_BYTES INTEGER,
                 $COL_MOTION_BYTES INTEGER,
                 $COL_ANALYSIS_ISSUE TEXT
@@ -213,9 +216,11 @@ private fun PhotoMetadata.toContentValues(position: Int) = ContentValues().apply
     putNullable(COL_HEIGHT, height)
     putNullable(COL_EXIF_MAKE, exifMake)
     putNullable(COL_EXIF_MODEL, exifModel)
+    putNullable(COL_EXIF_SOFTWARE, exifSoftware)
     putNullable(COL_CAPTURED_AT, capturedAt)
     put(COL_DEVICE_ORIGIN, deviceOrigin.name)
     put(COL_MOTION_STATUS, motionPhotoStatus.name)
+    put(COL_MOTION_REASON, motionPhotoReason.name)
     putNullable(COL_STILL_BYTES, estimatedStillBytes)
     putNullable(COL_MOTION_BYTES, estimatedMotionBytes)
     putNullable(COL_ANALYSIS_ISSUE, analysisIssue?.name)
@@ -233,9 +238,14 @@ private fun Cursor.toPhotoMetadata() = PhotoMetadata(
     height = int(COL_HEIGHT),
     exifMake = string(COL_EXIF_MAKE),
     exifModel = string(COL_EXIF_MODEL),
+    exifSoftware = string(COL_EXIF_SOFTWARE),
     capturedAt = string(COL_CAPTURED_AT),
     deviceOrigin = enumValueOrDefault(string(COL_DEVICE_ORIGIN), DeviceOrigin.UNKNOWN),
     motionPhotoStatus = enumValueOrDefault(string(COL_MOTION_STATUS), MotionPhotoStatus.UNKNOWN),
+    motionPhotoReason = enumValueOrDefault(
+        string(COL_MOTION_REASON),
+        MotionPhotoReason.NOT_ANALYZED,
+    ),
     estimatedStillBytes = long(COL_STILL_BYTES),
     estimatedMotionBytes = long(COL_MOTION_BYTES),
     analysisIssue = enumValueOrNull(string(COL_ANALYSIS_ISSUE)),
@@ -275,7 +285,7 @@ private data class CacheHeader(
 )
 
 internal const val DATABASE_NAME = "photo_analysis_cache.db"
-private const val DATABASE_VERSION = 1
+private const val DATABASE_VERSION = 2
 private const val HEADER_TABLE = "analysis_header"
 private const val PHOTO_TABLE = "analyzed_photos"
 private const val COL_TREE_URI = "tree_uri"
@@ -298,9 +308,11 @@ private const val COL_WIDTH = "width"
 private const val COL_HEIGHT = "height"
 private const val COL_EXIF_MAKE = "exif_make"
 private const val COL_EXIF_MODEL = "exif_model"
+private const val COL_EXIF_SOFTWARE = "exif_software"
 private const val COL_CAPTURED_AT = "captured_at"
 private const val COL_DEVICE_ORIGIN = "device_origin"
 private const val COL_MOTION_STATUS = "motion_status"
+private const val COL_MOTION_REASON = "motion_reason"
 private const val COL_STILL_BYTES = "still_bytes"
 private const val COL_MOTION_BYTES = "motion_bytes"
 private const val COL_ANALYSIS_ISSUE = "analysis_issue"

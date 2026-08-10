@@ -9,6 +9,7 @@ import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FileAnalysisIssue
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoSummary
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.SkipSummary
@@ -80,6 +81,7 @@ class FolderAnalysisEngine(
                 failureAlreadyCounted = true
                 photo.copy(
                     motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
+                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
                     analysisIssue = FileAnalysisIssue.SECURITY,
                 )
             } catch (_: IOException) {
@@ -87,6 +89,7 @@ class FolderAnalysisEngine(
                 failureAlreadyCounted = true
                 photo.copy(
                     motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
+                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
                     analysisIssue = FileAnalysisIssue.IO,
                 )
             } catch (_: RuntimeException) {
@@ -94,6 +97,7 @@ class FolderAnalysisEngine(
                 failureAlreadyCounted = true
                 photo.copy(
                     motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
+                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
                     analysisIssue = FileAnalysisIssue.MALFORMED_METADATA,
                 )
             }
@@ -163,23 +167,34 @@ class FolderAnalysisEngine(
             analysisContext.ensureActive()
         }
         var motionCount = 0
+        var motionUnknownCount = 0
+        var notMotionCount = 0
         var motionFileBytes = 0L
         var estimatedMotionBytes = 0L
         var compressionCandidates = 0
+        var compressionCandidateBytes = 0L
+        var totalFileBytes = 0L
         inspection.photos.forEachIndexed { index, photo ->
             if (index % SUMMARY_CANCELLATION_INTERVAL == 0) {
                 currentCoroutineContext().ensureActive()
             }
-            if (photo.motionPhotoStatus == MotionPhotoStatus.MOTION) {
-                motionCount++
-                motionFileBytes += photo.sizeBytes ?: 0L
-                estimatedMotionBytes += photo.estimatedMotionBytes ?: 0L
+            val photoBytes = photo.sizeBytes ?: 0L
+            totalFileBytes += photoBytes
+            when (photo.motionPhotoStatus) {
+                MotionPhotoStatus.MOTION -> {
+                    motionCount++
+                    motionFileBytes += photoBytes
+                    estimatedMotionBytes += photo.estimatedMotionBytes ?: 0L
+                }
+                MotionPhotoStatus.UNKNOWN -> motionUnknownCount++
+                MotionPhotoStatus.NOT_MOTION -> notMotionCount++
             }
             if (photo.sizeBytes != null &&
                 photo.sizeBytes >= DEFAULT_COMPRESSION_THRESHOLD_BYTES &&
                 photo.deviceOrigin != com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin.CURRENT_DEVICE
             ) {
                 compressionCandidates++
+                compressionCandidateBytes += photoBytes
             }
         }
         AnalysisSnapshot(
@@ -187,10 +202,14 @@ class FolderAnalysisEngine(
             duplicates = duplicates,
             motionSummary = MotionPhotoSummary(
                 count = motionCount,
+                unknownCount = motionUnknownCount,
+                notMotionCount = notMotionCount,
                 totalFileBytes = motionFileBytes,
                 estimatedMotionBytes = estimatedMotionBytes,
             ),
             defaultCompressionCandidateCount = compressionCandidates,
+            totalFileBytes = totalFileBytes,
+            defaultCompressionCandidateBytes = compressionCandidateBytes,
         )
     }
 

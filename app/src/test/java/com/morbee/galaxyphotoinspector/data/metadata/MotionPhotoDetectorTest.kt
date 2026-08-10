@@ -1,8 +1,10 @@
 package com.morbee.galaxyphotoinspector.data.metadata
 
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MotionPhotoDetectorTest {
@@ -11,8 +13,14 @@ class MotionPhotoDetectorTest {
         val result = detectJpeg(currentXmp(videoLength = VIDEO_LENGTH))
 
         assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(MotionPhotoReason.CONFIRMED_FORMAT_1, result.reason)
         assertEquals(VIDEO_START, result.estimatedStillBytes)
         assertEquals(VIDEO_LENGTH, result.estimatedMotionBytes)
+        assertEquals("1", result.evidence.motionPhotoValue)
+        assertEquals("1", result.evidence.motionPhotoVersion)
+        assertEquals(VIDEO_START, result.evidence.estimatedVideoStartOffset)
+        assertEquals(2, result.evidence.containerItems.size)
+        assertTrue(result.evidence.namespaces.contains(CAMERA_NS))
     }
 
     @Test
@@ -27,6 +35,8 @@ class MotionPhotoDetectorTest {
         }
 
         assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.LEGACY_METADATA_ONLY, result.reason)
+        assertTrue(result.evidence.legacyProperties.contains("MicroVideo"))
     }
 
     @Test
@@ -44,6 +54,7 @@ class MotionPhotoDetectorTest {
         }
 
         assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
     }
 
     @Test
@@ -55,8 +66,14 @@ class MotionPhotoDetectorTest {
             .replace("MotionPhotoVersion=\"1\"", "MotionPhotoVersion=\"2\"")
             .encodeToByteArray()
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(withoutVersion).status)
-        assertEquals(MotionPhotoStatus.UNKNOWN, detectJpeg(versionTwo).status)
+        assertEquals(
+            MotionPhotoReason.VERSION_MISSING_OR_UNSUPPORTED,
+            detectJpeg(withoutVersion).reason,
+        )
+        assertEquals(
+            MotionPhotoReason.VERSION_MISSING_OR_UNSUPPORTED,
+            detectJpeg(versionTwo).reason,
+        )
     }
 
     @Test
@@ -70,6 +87,7 @@ class MotionPhotoDetectorTest {
         }
 
         assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(MotionPhotoReason.MOTION_DISABLED, result.reason)
     }
 
     @Test
@@ -113,6 +131,7 @@ class MotionPhotoDetectorTest {
         ) { offset, _ -> if (offset == 0L) jpegSignature() else fakeProbe }
 
         assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED, result.reason)
         assertNull(result.estimatedMotionBytes)
     }
 
@@ -183,6 +202,18 @@ class MotionPhotoDetectorTest {
         }
 
         assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
+        assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
+    }
+
+    @Test
+    fun absentXmpIsUnknownAndDoesNotProbeFileBody() {
+        val result = MotionPhotoDetector.detect(null, "image/jpeg", FILE_SIZE) { _, _ ->
+            error("Absent XMP must not trigger a file-body probe")
+        }
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoReason.XMP_NOT_FOUND, result.reason)
+        assertEquals(false, result.evidence.xmpPresent)
     }
 
     private fun detectJpeg(xmp: ByteArray): MotionPhotoResult = MotionPhotoDetector.detect(

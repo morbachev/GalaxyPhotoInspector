@@ -10,6 +10,7 @@ import com.morbee.galaxyphotoinspector.domain.analysis.PhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FileAnalysisIssue
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,7 @@ class AndroidPhotoContentAnalyzer(
         if (!ExifInterface.isSupportedMimeType(photo.mimeType)) {
             return@withContext photo.copy(
                 motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
+                motionPhotoReason = MotionPhotoReason.UNSUPPORTED_FORMAT,
                 analysisIssue = FileAnalysisIssue.UNSUPPORTED,
             )
         }
@@ -49,6 +51,7 @@ class AndroidPhotoContentAnalyzer(
                 currentCoroutineContext().ensureActive()
                 val make = exif.attribute(ExifInterface.TAG_MAKE)
                 val model = exif.attribute(ExifInterface.TAG_MODEL)
+                val software = exif.attribute(ExifInterface.TAG_SOFTWARE)
                 val xmp = exif.getAttributeBytes(ExifInterface.TAG_XMP)
                 val motionResult = MotionPhotoDetector.detect(
                     xmp = xmp,
@@ -71,10 +74,12 @@ class AndroidPhotoContentAnalyzer(
                     ),
                     exifMake = make,
                     exifModel = model,
+                    exifSoftware = software,
                     capturedAt = exif.attribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                         ?: exif.attribute(ExifInterface.TAG_DATETIME),
                     deviceOrigin = DeviceOriginClassifier.classify(make, model, currentDevice),
                     motionPhotoStatus = motionResult.status,
+                    motionPhotoReason = motionResult.reason,
                     estimatedStillBytes = motionResult.estimatedStillBytes,
                     estimatedMotionBytes = motionResult.estimatedMotionBytes,
                     analysisIssue = null,
@@ -93,7 +98,7 @@ private fun positiveAttribute(exif: ExifInterface, primary: String, fallback: St
     exif.getAttributeInt(primary, 0).takeIf { it > 0 }
         ?: exif.getAttributeInt(fallback, 0).takeIf { it > 0 }
 
-private fun readAt(
+internal fun readAt(
     fileDescriptor: java.io.FileDescriptor,
     offset: Long,
     count: Int,

@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.morbee.galaxyphotoinspector.data.cache.SQLiteAnalysisCache
 import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
@@ -54,9 +55,11 @@ class SQLiteAnalysisCacheInstrumentedTest {
                     height = 3_000,
                     exifMake = "samsung",
                     exifModel = "SM-S938B",
+                    exifSoftware = "S938BXXU1",
                     capturedAt = "2026:08:10 10:00:00",
                     deviceOrigin = DeviceOrigin.CURRENT_DEVICE,
                     motionPhotoStatus = MotionPhotoStatus.MOTION,
+                    motionPhotoReason = MotionPhotoReason.CONFIRMED_FORMAT_1,
                     estimatedStillBytes = 10_000L,
                     estimatedMotionBytes = 2_345L,
                 )

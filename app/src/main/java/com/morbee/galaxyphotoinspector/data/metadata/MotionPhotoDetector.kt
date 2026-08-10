@@ -1,6 +1,10 @@
 package com.morbee.galaxyphotoinspector.data.metadata
 
+import com.morbee.galaxyphotoinspector.domain.model.MotionContainerItemInfo
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoEvidence
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
+import com.morbee.galaxyphotoinspector.domain.model.MotionPrimaryFormat
 import java.io.ByteArrayInputStream
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
@@ -12,6 +16,8 @@ import org.xml.sax.SAXParseException
 
 internal data class MotionPhotoResult(
     val status: MotionPhotoStatus,
+    val reason: MotionPhotoReason,
+    val evidence: MotionPhotoEvidence,
     val estimatedStillBytes: Long? = null,
     val estimatedMotionBytes: Long? = null,
 )
@@ -24,16 +30,39 @@ private data class MotionPhotoLayout(
 private sealed interface XmpMotionMetadata {
     data object Absent : XmpMotionMetadata
     data object Disabled : XmpMotionMetadata
+    data object NoMotionMetadata : XmpMotionMetadata
     data object LegacyOnly : XmpMotionMetadata
-    data object Invalid : XmpMotionMetadata
+    data class Invalid(val reason: MotionPhotoReason) : XmpMotionMetadata
     data class Candidate(val layout: MotionPhotoLayout) : XmpMotionMetadata
 }
 
+private data class ParsedXmp(
+    val metadata: XmpMotionMetadata,
+    val evidence: MotionPhotoEvidence,
+)
+
 private object MotionPhotoXmpParser {
-    fun parse(xmp: ByteArray?): XmpMotionMetadata {
-        if (xmp == null) return XmpMotionMetadata.Absent
-        if (xmp.isEmpty() || xmp.size > MAX_XMP_BYTES) return XmpMotionMetadata.Invalid
-        if (containsForbiddenXmlDeclaration(xmp)) return XmpMotionMetadata.Invalid
+    fun parse(xmp: ByteArray?): ParsedXmp {
+        if (xmp == null) {
+            return ParsedXmp(XmpMotionMetadata.Absent, MotionPhotoEvidence())
+        }
+        val initialEvidence = MotionPhotoEvidence(
+            xmpPresent = true,
+            xmpSizeBytes = xmp.size,
+            relevantProperties = rawPropertyHints(xmp),
+        )
+        if (xmp.isEmpty() || xmp.size > MAX_XMP_BYTES) {
+            return ParsedXmp(
+                XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_INVALID_SIZE),
+                initialEvidence,
+            )
+        }
+        if (containsForbiddenXmlDeclaration(xmp)) {
+            return ParsedXmp(
+                XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_PARSE_ERROR),
+                initialEvidence,
+            )
+        }
 
         val document = try {
             secureDocumentBuilderFactory()
@@ -41,29 +70,58 @@ private object MotionPhotoXmpParser {
                 .apply { setErrorHandler(ThrowingXmlErrorHandler) }
                 .parse(ByteArrayInputStream(xmp))
         } catch (_: Exception) {
-            return XmpMotionMetadata.Invalid
+            return ParsedXmp(
+                XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_PARSE_ERROR),
+                initialEvidence,
+            )
         }
 
         val motionValues = document.propertyValues(CAMERA_NAMESPACE, "MotionPhoto")
+        val versionValues = document.propertyValues(CAMERA_NAMESPACE, "MotionPhotoVersion")
+        val legacyProperties = LEGACY_PROPERTY_NAMES.filter { localName ->
+            document.propertyValues(CAMERA_NAMESPACE, localName).isNotEmpty()
+        }
+        val evidence = initialEvidence.copy(
+            namespaces = document.namespaceUris(),
+            relevantProperties = document.relevantMotionProperties(),
+            containerItems = document.containerItemEvidence(),
+            motionPhotoValue = motionValues.singleOrNull(),
+            motionPhotoVersion = versionValues.singleOrNull(),
+            legacyProperties = legacyProperties,
+        )
+
         if (motionValues.isEmpty()) {
-            val hasLegacyProperty = LEGACY_PROPERTY_NAMES.any { localName ->
-                document.propertyValues(CAMERA_NAMESPACE, localName).isNotEmpty()
-            }
             return when {
-                hasLegacyProperty -> XmpMotionMetadata.LegacyOnly
-                document.elements(CONTAINER_NAMESPACE, "Directory").isNotEmpty() ->
-                    XmpMotionMetadata.Invalid
-                else -> XmpMotionMetadata.Absent
+                legacyProperties.isNotEmpty() -> ParsedXmp(XmpMotionMetadata.LegacyOnly, evidence)
+                document.elements(CONTAINER_NAMESPACE, "Directory").isNotEmpty() -> ParsedXmp(
+                    XmpMotionMetadata.Invalid(MotionPhotoReason.CONTAINER_INVALID),
+                    evidence,
+                )
+                else -> ParsedXmp(XmpMotionMetadata.NoMotionMetadata, evidence)
             }
         }
-        if (motionValues.size != 1) return XmpMotionMetadata.Invalid
-        if (motionValues.single() != "1") return XmpMotionMetadata.Disabled
+        if (motionValues.size != 1) {
+            return ParsedXmp(
+                XmpMotionMetadata.Invalid(MotionPhotoReason.MOTION_PROPERTY_INVALID),
+                evidence,
+            )
+        }
+        if (motionValues.single() != "1") {
+            return ParsedXmp(XmpMotionMetadata.Disabled, evidence)
+        }
 
-        val versionValues = document.propertyValues(CAMERA_NAMESPACE, "MotionPhotoVersion")
-        if (versionValues != listOf("1")) return XmpMotionMetadata.Invalid
+        if (versionValues != listOf("1")) {
+            return ParsedXmp(
+                XmpMotionMetadata.Invalid(MotionPhotoReason.VERSION_MISSING_OR_UNSUPPORTED),
+                evidence,
+            )
+        }
 
-        val layout = parseLayout(document) ?: return XmpMotionMetadata.Invalid
-        return XmpMotionMetadata.Candidate(layout)
+        val layout = parseLayout(document) ?: return ParsedXmp(
+            XmpMotionMetadata.Invalid(MotionPhotoReason.CONTAINER_INVALID),
+            evidence,
+        )
+        return ParsedXmp(XmpMotionMetadata.Candidate(layout), evidence)
     }
 
     private fun parseLayout(document: Document): MotionPhotoLayout? {
@@ -155,46 +213,116 @@ internal object MotionPhotoDetector {
         fileSizeBytes: Long?,
         readAt: (offset: Long, byteCount: Int) -> ByteArray?,
     ): MotionPhotoResult {
-        val metadata = MotionPhotoXmpParser.parse(xmp)
-        when (metadata) {
-            XmpMotionMetadata.Absent, XmpMotionMetadata.Disabled ->
-                return MotionPhotoResult(MotionPhotoStatus.NOT_MOTION)
-            XmpMotionMetadata.Invalid, XmpMotionMetadata.LegacyOnly ->
-                return MotionPhotoResult(MotionPhotoStatus.UNKNOWN)
+        val parsed = MotionPhotoXmpParser.parse(xmp)
+        var evidence = parsed.evidence.copy(primaryFormat = fileMimeType.toPrimaryFormat())
+        when (val metadata = parsed.metadata) {
+            XmpMotionMetadata.Absent -> return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.XMP_NOT_FOUND,
+                evidence,
+            )
+            XmpMotionMetadata.Disabled -> return result(
+                MotionPhotoStatus.NOT_MOTION,
+                MotionPhotoReason.MOTION_DISABLED,
+                evidence,
+            )
+            XmpMotionMetadata.NoMotionMetadata -> return result(
+                MotionPhotoStatus.NOT_MOTION,
+                MotionPhotoReason.MOTION_METADATA_NOT_PRESENT,
+                evidence,
+            )
+            XmpMotionMetadata.LegacyOnly -> return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.LEGACY_METADATA_ONLY,
+                evidence,
+            )
+            is XmpMotionMetadata.Invalid -> return result(
+                MotionPhotoStatus.UNKNOWN,
+                metadata.reason,
+                evidence,
+            )
             is XmpMotionMetadata.Candidate -> Unit
         }
 
-        val layout = metadata.layout
+        val layout = parsed.metadata.layout
         if (fileMimeType != layout.primaryMime) {
-            return MotionPhotoResult(MotionPhotoStatus.UNKNOWN)
+            return result(MotionPhotoStatus.UNKNOWN, MotionPhotoReason.MIME_MISMATCH, evidence)
         }
         val fileSize = fileSizeBytes?.takeIf { it > 0L }
-            ?: return MotionPhotoResult(MotionPhotoStatus.UNKNOWN)
+            ?: return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.FILE_SIZE_UNAVAILABLE,
+                evidence,
+            )
         val motionBytes = layout.motionLengthBytes
         if (motionBytes < MIN_VIDEO_BYTES || motionBytes >= fileSize) {
-            return MotionPhotoResult(MotionPhotoStatus.UNKNOWN)
+            return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.VIDEO_LENGTH_INVALID,
+                evidence.copy(estimatedVideoLengthBytes = motionBytes),
+            )
         }
         val videoStart = fileSize - motionBytes
+        evidence = evidence.copy(
+            estimatedVideoStartOffset = videoStart,
+            estimatedVideoLengthBytes = motionBytes,
+        )
 
-        val primaryStructureIsValid = when (layout.primaryMime) {
-            "image/jpeg" -> hasJpegStart(readAt)
-            "image/heic", "image/avif" ->
-                hasIsoBmffFileTypeAt(0L, fileSize, readAt) &&
-                    hasMotionPhotoVideoDataBox(videoStart, motionBytes, readAt)
-            else -> false
+        val jpegConfirmed: Boolean?
+        val mpvdConfirmed: Boolean?
+        val primaryConfirmed = when (layout.primaryMime) {
+            "image/jpeg" -> {
+                jpegConfirmed = hasJpegStart(readAt)
+                mpvdConfirmed = null
+                jpegConfirmed
+            }
+            "image/heic", "image/avif" -> {
+                jpegConfirmed = null
+                mpvdConfirmed = hasMotionPhotoVideoDataBox(videoStart, motionBytes, readAt)
+                hasIsoBmffFileTypeAt(0L, fileSize, readAt) && mpvdConfirmed
+            }
+            else -> {
+                jpegConfirmed = null
+                mpvdConfirmed = null
+                false
+            }
         }
-        if (!primaryStructureIsValid ||
-            !hasIsoBmffFileTypeAt(videoStart, motionBytes, readAt)
-        ) {
-            return MotionPhotoResult(MotionPhotoStatus.UNKNOWN)
+        evidence = evidence.copy(
+            primaryStructureConfirmed = primaryConfirmed,
+            motionPhotoVideoDataBoxConfirmed = mpvdConfirmed,
+        )
+        if (!primaryConfirmed) {
+            return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.PRIMARY_STRUCTURE_UNCONFIRMED,
+                evidence,
+            )
+        }
+
+        val videoConfirmed = hasIsoBmffFileTypeAt(videoStart, motionBytes, readAt)
+        evidence = evidence.copy(videoIsobmffConfirmed = videoConfirmed)
+        if (!videoConfirmed) {
+            return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED,
+                evidence,
+            )
         }
 
         return MotionPhotoResult(
             status = MotionPhotoStatus.MOTION,
+            reason = MotionPhotoReason.CONFIRMED_FORMAT_1,
+            evidence = evidence,
             estimatedStillBytes = videoStart,
             estimatedMotionBytes = motionBytes,
         )
     }
+
+    private fun result(
+        status: MotionPhotoStatus,
+        reason: MotionPhotoReason,
+        evidence: MotionPhotoEvidence,
+    ) = MotionPhotoResult(status, reason, evidence)
 
     private fun hasJpegStart(readAt: (Long, Int) -> ByteArray?): Boolean {
         val bytes = readAt(0L, JPEG_SIGNATURE_BYTES) ?: return false
@@ -271,6 +399,76 @@ private fun Document.propertyValues(namespace: String, localName: String): List<
     }
 }
 
+private fun Document.namespaceUris(): List<String> {
+    val namespaces = linkedSetOf<String>()
+    val allElements = getElementsByTagName("*")
+    for (index in 0 until allElements.length) {
+        val element = allElements.item(index) as Element
+        element.namespaceURI?.takeIf(String::isNotBlank)?.let(namespaces::add)
+        val attributes = element.attributes
+        for (attributeIndex in 0 until attributes.length) {
+            val attribute = attributes.item(attributeIndex)
+            if (attribute.nodeName == "xmlns" || attribute.prefix == "xmlns") {
+                attribute.nodeValue?.takeIf(String::isNotBlank)?.let(namespaces::add)
+            }
+        }
+        if (namespaces.size >= MAX_DIAGNOSTIC_ENTRIES) break
+    }
+    return namespaces.take(MAX_DIAGNOSTIC_ENTRIES)
+}
+
+private fun Document.relevantMotionProperties(): List<String> {
+    val properties = linkedSetOf<String>()
+    val allElements = getElementsByTagName("*")
+    for (index in 0 until allElements.length) {
+        val element = allElements.item(index) as Element
+        if (element.localName.isMotionRelevantName()) {
+            properties += element.asDiagnosticProperty(element.textContent)
+        }
+        val attributes = element.attributes
+        for (attributeIndex in 0 until attributes.length) {
+            val attribute = attributes.item(attributeIndex)
+            if (attribute.localName.isMotionRelevantName()) {
+                properties += "${attribute.namespaceURI.orEmpty()}#${attribute.localName}=" +
+                    attribute.nodeValue.orEmpty().limited()
+            }
+        }
+        if (properties.size >= MAX_DIAGNOSTIC_ENTRIES) break
+    }
+    return properties.take(MAX_DIAGNOSTIC_ENTRIES)
+}
+
+private fun Document.containerItemEvidence(): List<MotionContainerItemInfo> =
+    elements(CONTAINER_NAMESPACE, "Item")
+        .take(MAX_CONTAINER_ITEMS)
+        .map { element ->
+            MotionContainerItemInfo(
+                mime = element.getAttributeNS(ITEM_NAMESPACE, "Mime").limited(),
+                semantic = element.getAttributeNS(ITEM_NAMESPACE, "Semantic").limited(),
+                lengthBytes = element.getAttributeNS(ITEM_NAMESPACE, "Length").toLongOrNull(),
+                paddingBytes = element.getAttributeNS(ITEM_NAMESPACE, "Padding").toLongOrNull(),
+            )
+        }
+
+private fun Element.asDiagnosticProperty(value: String): String =
+    "${namespaceURI.orEmpty()}#$localName=${value.trim().limited()}"
+
+private fun String?.isMotionRelevantName(): Boolean {
+    val name = this ?: return false
+    return name.contains("motion", ignoreCase = true) ||
+        name.contains("microvideo", ignoreCase = true) ||
+        name in setOf("Directory", "Item", "Mime", "Semantic", "Length", "Padding")
+}
+
+private fun rawPropertyHints(xmp: ByteArray): List<String> {
+    val raw = xmp.toString(Charsets.UTF_8)
+    return (KNOWN_NAMESPACE_URIS + KNOWN_PROPERTY_NAMES)
+        .filter(raw::contains)
+        .take(MAX_DIAGNOSTIC_ENTRIES)
+}
+
+private fun String.limited(): String = take(MAX_DIAGNOSTIC_VALUE_CHARS)
+
 private fun Document.elements(namespace: String, localName: String): List<Element> {
     val nodes = getElementsByTagNameNS(namespace, localName)
     return List(nodes.length) { index -> nodes.item(index) as Element }
@@ -326,6 +524,13 @@ private fun ByteArray.boxType(offset: Int): String? {
     return String(this, offset, 4, Charsets.US_ASCII)
 }
 
+private fun String.toPrimaryFormat(): MotionPrimaryFormat = when (lowercase(Locale.ROOT)) {
+    "image/jpeg" -> MotionPrimaryFormat.JPEG
+    "image/heic", "image/heif" -> MotionPrimaryFormat.HEIC
+    "image/avif" -> MotionPrimaryFormat.AVIF
+    else -> MotionPrimaryFormat.UNKNOWN
+}
+
 private const val CAMERA_NAMESPACE = "http://ns.google.com/photos/1.0/camera/"
 private const val CONTAINER_NAMESPACE = "http://ns.google.com/photos/1.0/container/"
 private const val ITEM_NAMESPACE = "http://ns.google.com/photos/1.0/container/item/"
@@ -340,6 +545,16 @@ private val LEGACY_PROPERTY_NAMES = setOf(
     "MicroVideoOffset",
     "MicroVideoPresentationTimestampUs",
 )
+private val KNOWN_NAMESPACE_URIS = listOf(
+    CAMERA_NAMESPACE,
+    CONTAINER_NAMESPACE,
+    ITEM_NAMESPACE,
+)
+private val KNOWN_PROPERTY_NAMES = listOf(
+    "MotionPhoto",
+    "MotionPhotoVersion",
+    "MotionPhotoPresentationTimestampUs",
+) + LEGACY_PROPERTY_NAMES
 private val IMAGE_MIME_TYPES = setOf("image/jpeg", "image/heic", "image/avif")
 private val VIDEO_MIME_TYPES = setOf("video/mp4", "video/quicktime")
 private val ALL_ITEM_MIME_TYPES = IMAGE_MIME_TYPES + VIDEO_MIME_TYPES
@@ -349,6 +564,8 @@ private const val FTYP_BOX_TYPE = "ftyp"
 private const val MPVD_BOX_TYPE = "mpvd"
 private const val MAX_XMP_BYTES = 1_048_576
 private const val MAX_CONTAINER_ITEMS = 32
+private const val MAX_DIAGNOSTIC_ENTRIES = 48
+private const val MAX_DIAGNOSTIC_VALUE_CHARS = 160
 private const val MIN_VIDEO_BYTES = 16L
 private const val JPEG_SIGNATURE_BYTES = 3
 private const val STANDARD_BOX_HEADER_BYTES = 8
