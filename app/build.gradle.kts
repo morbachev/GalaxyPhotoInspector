@@ -27,13 +27,7 @@ abstract class VerifyOfflineManifestTask : DefaultTask() {
     @TaskAction
     fun verify() {
         val allowedPermissions = setOf(
-            "android.permission.READ_MEDIA_IMAGES",
-            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
             "com.morbee.galaxyphotoinspector.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-        )
-        val requiredPermissions = setOf(
-            "android.permission.READ_MEDIA_IMAGES",
-            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
         )
         val document = parseXml(mergedManifest.get().asFile)
         val permissionNodes = document.getElementsByTagName("uses-permission")
@@ -46,15 +40,10 @@ abstract class VerifyOfflineManifestTask : DefaultTask() {
             }
         }
         val unknownPermissions = declaredPermissions - allowedPermissions
-        val missingPermissions = requiredPermissions - declaredPermissions
 
         check(unknownPermissions.isEmpty()) {
             "Permission allow-list violation: ${unknownPermissions.sorted().joinToString()}"
         }
-        check(missingPermissions.isEmpty()) {
-            "Required photo permissions are missing: ${missingPermissions.sorted().joinToString()}"
-        }
-
         verifyComponents(document)
         verifyApplicationPolicy(document)
         verifyBackupRules()

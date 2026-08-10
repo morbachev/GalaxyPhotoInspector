@@ -1,9 +1,10 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
-import com.morbee.galaxyphotoinspector.domain.model.PhotoAccess
-import com.morbee.galaxyphotoinspector.domain.model.PhotoSummary
-import com.morbee.galaxyphotoinspector.domain.permission.PhotoAccessProvider
-import com.morbee.galaxyphotoinspector.domain.repository.PhotoRepository
+import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
+import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
+import com.morbee.galaxyphotoinspector.domain.model.TreeReference
+import com.morbee.galaxyphotoinspector.domain.repository.PhotoTreeRepository
+import com.morbee.galaxyphotoinspector.domain.selection.FolderSelectionStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,223 +25,214 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GalleryViewModelTest {
-
     @After
     fun tearDown() {
         Dispatchers.resetMain()
     }
 
     @Test
-    fun deniedAccessDoesNotQueryMediaStore() = runTest {
+    fun initialFolderNotSelectedNeverInspectsAnyPhotos() = runTest {
         setMainDispatcher()
         var repositoryWasCalled = false
         val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
+            photoTreeRepository = PhotoTreeRepository {
                 repositoryWasCalled = true
-                emptyList()
+                inspection()
             },
-            photoAccessProvider = PhotoAccessProvider { PhotoAccess.DENIED },
+            folderSelectionStore = FakeFolderSelectionStore(),
         )
 
         viewModel.refresh()
         advanceUntilIdle()
 
         assertFalse(repositoryWasCalled)
-        assertEquals(PhotoAccess.DENIED, viewModel.uiState.value.access)
-        assertFalse(viewModel.uiState.value.hasLoaded)
+        assertFalse(viewModel.uiState.value.isCheckingSelection)
+        assertNull(viewModel.uiState.value.selectedTree)
+        assertFalse(viewModel.uiState.value.hasInspected)
     }
 
     @Test
-    fun fullAndPartialAccessLoadMediaStorePhotos() = runTest {
-        for (access in listOf(PhotoAccess.FULL, PhotoAccess.PARTIAL)) {
-            setMainDispatcher()
-            val viewModel = GalleryViewModel(
-                photoRepository = PhotoRepository { emptyList() },
-                photoAccessProvider = PhotoAccessProvider { access },
-            )
-
-            viewModel.refresh()
-            advanceUntilIdle()
-
-            val state = viewModel.uiState.value
-            assertEquals(access, state.access)
-            assertTrue(state.hasLoaded)
-            assertFalse(state.isLoading)
-            assertTrue(state.photos.isEmpty())
-            assertNull(state.error)
-        }
-    }
-
-    @Test
-    fun fullToPartialClearsFullListBeforeReload() = runTest {
+    fun persistedSelectionInspectsOnlyThatTreeAndPublishesCandidates() = runTest {
         setMainDispatcher()
-        var access = PhotoAccess.FULL
-        val partialLoad = CompletableDeferred<List<PhotoSummary>>()
-        var queryCount = 0
+        val selected = TreeReference("content://tree/selected")
+        var inspectedTree: TreeReference? = null
         val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                queryCount++
-                if (queryCount == 1) emptyList() else partialLoad.await()
+            photoTreeRepository = PhotoTreeRepository { tree ->
+                inspectedTree = tree
+                inspection(
+                    photos = listOf(
+                        photo("one", "photo.jpg", 100L),
+                        photo("two", "photo (1).jpg", 100L),
+                    )
+                )
             },
-            photoAccessProvider = PhotoAccessProvider { access },
-        )
-        viewModel.refresh()
-        advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.hasLoaded)
-
-        access = PhotoAccess.PARTIAL
-        viewModel.refresh()
-        runCurrent()
-
-        val loadingState = viewModel.uiState.value
-        assertEquals(PhotoAccess.PARTIAL, loadingState.access)
-        assertTrue(loadingState.photos.isEmpty())
-        assertFalse(loadingState.hasLoaded)
-        partialLoad.complete(emptyList())
-        advanceUntilIdle()
-    }
-
-    @Test
-    fun partialToDeniedCancelsQueryAndClearsPhotos() = runTest {
-        setMainDispatcher()
-        var access = PhotoAccess.PARTIAL
-        var queryCancelled = false
-        val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                try {
-                    awaitCancellation()
-                } finally {
-                    queryCancelled = true
-                }
-            },
-            photoAccessProvider = PhotoAccessProvider { access },
-        )
-        viewModel.refresh()
-        runCurrent()
-
-        access = PhotoAccess.DENIED
-        viewModel.refresh()
-        advanceUntilIdle()
-
-        assertTrue(queryCancelled)
-        assertEquals(PhotoAccess.DENIED, viewModel.uiState.value.access)
-        assertTrue(viewModel.uiState.value.photos.isEmpty())
-        assertFalse(viewModel.uiState.value.hasLoaded)
-    }
-
-    @Test
-    fun accessRevokedDuringQueryBecomesPermissionError() = runTest {
-        setMainDispatcher()
-        val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository { throw SecurityException("revoked") },
-            photoAccessProvider = PhotoAccessProvider { PhotoAccess.PARTIAL },
+            folderSelectionStore = FakeFolderSelectionStore(selected),
         )
 
         viewModel.refresh()
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertEquals(PhotoAccess.DENIED, state.access)
-        assertEquals(GalleryError.PERMISSION_CHANGED, state.error)
-        assertFalse(state.isLoading)
+        assertEquals(selected, inspectedTree)
+        assertEquals("Camera", state.selectedFolderName)
+        assertEquals(2, state.photoCount)
+        assertEquals(1, state.candidates.highConfidenceCandidates.size)
+        assertTrue(state.hasInspected)
+        assertNull(state.error)
     }
 
     @Test
-    fun thumbnailSecurityFailureBecomesPermissionErrorWithoutAnotherQuery() = runTest {
+    fun selectingFolderPersistsReadSelectionBeforeInspection() = runTest {
         setMainDispatcher()
-        var queryCount = 0
+        val selected = TreeReference("content://tree/new")
+        val events = mutableListOf<String>()
+        val store = FakeFolderSelectionStore(onPersist = { events += "persist" })
         val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                queryCount++
-                emptyList()
+            photoTreeRepository = PhotoTreeRepository {
+                events += "inspect"
+                inspection()
             },
-            photoAccessProvider = PhotoAccessProvider { PhotoAccess.FULL },
+            folderSelectionStore = store,
         )
-        viewModel.refresh()
+
+        viewModel.selectFolder(selected)
         advanceUntilIdle()
 
-        viewModel.onPhotoAccessFailure()
-        advanceUntilIdle()
+        assertEquals(listOf("persist", "inspect"), events)
+        assertEquals(selected, store.selection)
+        assertEquals(selected, viewModel.uiState.value.selectedTree)
+    }
+
+    @Test
+    fun consecutiveRefreshesDuringInspectionUseOneTreeQuery() = runTest {
+        setMainDispatcher()
+        val selected = TreeReference("content://tree/selected")
+        val result = CompletableDeferred<FolderInspection>()
+        var queryCount = 0
+        val viewModel = GalleryViewModel(
+            photoTreeRepository = PhotoTreeRepository {
+                queryCount++
+                result.await()
+            },
+            folderSelectionStore = FakeFolderSelectionStore(selected),
+        )
+
+        viewModel.refresh()
+        viewModel.refresh()
+        runCurrent()
 
         assertEquals(1, queryCount)
-        assertEquals(PhotoAccess.DENIED, viewModel.uiState.value.access)
-        assertEquals(GalleryError.PERMISSION_CHANGED, viewModel.uiState.value.error)
+        result.complete(inspection())
+        advanceUntilIdle()
     }
 
     @Test
-    fun generalQueryFailureCanBeRetried() = runTest {
+    fun changingFolderCancelsOldInspectionAndDoesNotPublishStaleResult() = runTest {
         setMainDispatcher()
-        var queryCount = 0
+        val first = TreeReference("content://tree/first")
+        val second = TreeReference("content://tree/second")
+        var firstCancelled = false
+        val store = FakeFolderSelectionStore(first)
         val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                queryCount++
-                if (queryCount == 1) error("query failed") else emptyList()
+            photoTreeRepository = PhotoTreeRepository { tree ->
+                if (tree == first) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        firstCancelled = true
+                    }
+                }
+                inspection(folderName = "Second")
             },
-            photoAccessProvider = PhotoAccessProvider { PhotoAccess.FULL },
+            folderSelectionStore = store,
+        )
+        viewModel.refresh()
+        runCurrent()
+
+        viewModel.selectFolder(second)
+        advanceUntilIdle()
+
+        assertTrue(firstCancelled)
+        assertEquals(second, viewModel.uiState.value.selectedTree)
+        assertEquals("Second", viewModel.uiState.value.selectedFolderName)
+    }
+
+    @Test
+    fun revokedGrantClearsSelectionAndShowsAccessError() = runTest {
+        setMainDispatcher()
+        val store = FakeFolderSelectionStore(TreeReference("content://tree/revoked"))
+        val viewModel = GalleryViewModel(
+            photoTreeRepository = PhotoTreeRepository { throw SecurityException("revoked") },
+            folderSelectionStore = store,
         )
 
         viewModel.refresh()
         advanceUntilIdle()
-        assertEquals(GalleryError.LOAD_FAILED, viewModel.uiState.value.error)
+
+        assertTrue(store.clearWasCalled)
+        assertNull(viewModel.uiState.value.selectedTree)
+        assertEquals(GalleryError.ACCESS_LOST, viewModel.uiState.value.error)
+    }
+
+    @Test
+    fun generalFailureCanBeRetried() = runTest {
+        setMainDispatcher()
+        val selected = TreeReference("content://tree/selected")
+        var queryCount = 0
+        val viewModel = GalleryViewModel(
+            photoTreeRepository = PhotoTreeRepository {
+                queryCount++
+                if (queryCount == 1) error("query failed") else inspection()
+            },
+            folderSelectionStore = FakeFolderSelectionStore(selected),
+        )
+
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(GalleryError.SCAN_FAILED, viewModel.uiState.value.error)
 
         viewModel.refresh()
         advanceUntilIdle()
 
         assertEquals(2, queryCount)
         assertNull(viewModel.uiState.value.error)
-        assertTrue(viewModel.uiState.value.hasLoaded)
-    }
-
-    @Test
-    fun consecutiveRefreshAndPermissionResumeDuplicateUseOneQuery() = runTest {
-        setMainDispatcher()
-        val queryResult = CompletableDeferred<List<PhotoSummary>>()
-        var queryCount = 0
-        val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                queryCount++
-                queryResult.await()
-            },
-            photoAccessProvider = PhotoAccessProvider { PhotoAccess.FULL },
-        )
-
-        viewModel.refresh()
-        viewModel.refresh()
-        runCurrent()
-
-        assertEquals(1, queryCount)
-        queryResult.complete(emptyList())
-        advanceUntilIdle()
-    }
-
-    @Test
-    fun accessChangedWhileQueryReturnsDoesNotPublishStaleResult() = runTest {
-        setMainDispatcher()
-        var access = PhotoAccess.FULL
-        var queryCount = 0
-        val viewModel = GalleryViewModel(
-            photoRepository = PhotoRepository {
-                queryCount++
-                if (queryCount == 1) {
-                    access = PhotoAccess.PARTIAL
-                    emptyList()
-                } else {
-                    emptyList()
-                }
-            },
-            photoAccessProvider = PhotoAccessProvider { access },
-        )
-
-        viewModel.refresh()
-        advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals(2, queryCount)
-        assertEquals(PhotoAccess.PARTIAL, state.access)
-        assertTrue(state.photos.isEmpty())
+        assertTrue(viewModel.uiState.value.hasInspected)
     }
 
     private fun TestScope.setMainDispatcher() {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     }
 }
+
+private class FakeFolderSelectionStore(
+    var selection: TreeReference? = null,
+    private val onPersist: () -> Unit = {},
+) : FolderSelectionStore {
+    var clearWasCalled = false
+
+    override fun current(): TreeReference? = selection
+
+    override fun persist(tree: TreeReference) {
+        onPersist()
+        selection = tree
+    }
+
+    override fun clear() {
+        clearWasCalled = true
+        selection = null
+    }
+}
+
+private fun inspection(
+    folderName: String = "Camera",
+    photos: List<PhotoMetadata> = emptyList(),
+) = FolderInspection(folderName, photos)
+
+private fun photo(id: String, name: String, size: Long?) = PhotoMetadata(
+    documentId = id,
+    displayName = name,
+    relativePath = name,
+    mimeType = "image/jpeg",
+    sizeBytes = size,
+    lastModifiedMillis = null,
+)

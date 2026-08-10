@@ -27,10 +27,13 @@ class AppPolicyInstrumentedTest {
     fun requestedPermissionsMatchAllowList() {
         val requestedPermissions = packageInfo().requestedPermissions.orEmpty().toSet()
 
-        assertTrue(requestedPermissions.containsAll(REQUIRED_PHOTO_PERMISSIONS))
         assertTrue(
             "Unexpected permissions: ${(requestedPermissions - ALLOWED_PERMISSIONS).sorted()}",
             requestedPermissions.all(ALLOWED_PERMISSIONS::contains),
+        )
+        assertTrue(
+            "Storage or network permission must not be requested.",
+            requestedPermissions.intersect(FORBIDDEN_PERMISSIONS).isEmpty(),
         )
     }
 
@@ -145,12 +148,16 @@ class AppPolicyInstrumentedTest {
                 PackageManager.GET_PROVIDERS.toLong() or
                 PackageManager.GET_META_DATA.toLong()
 
-        private val REQUIRED_PHOTO_PERMISSIONS = setOf(
+        private val FORBIDDEN_PERMISSIONS = setOf(
+            "android.permission.INTERNET",
+            "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.READ_MEDIA_IMAGES",
             "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
         )
-        private val ALLOWED_PERMISSIONS = REQUIRED_PHOTO_PERMISSIONS +
+        private val ALLOWED_PERMISSIONS = setOf(
             "com.morbee.galaxyphotoinspector.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        )
         private val FORBIDDEN_COMPONENTS = setOf(
             "androidx.compose.ui.tooling.PreviewActivity",
             "androidx.activity.ComponentActivity",

@@ -1,27 +1,21 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
-import android.util.Size
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -30,30 +24,22 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
-import com.morbee.galaxyphotoinspector.data.permission.AndroidPhotoAccessProvider
-import com.morbee.galaxyphotoinspector.domain.model.PhotoAccess
-import com.morbee.galaxyphotoinspector.domain.model.PhotoSummary
+import com.morbee.galaxyphotoinspector.data.saf.ReadOnlyOpenDocumentTree
+import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidateGroup
+import com.morbee.galaxyphotoinspector.domain.model.DuplicateCandidates
+import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
+import java.util.Locale
 
 @Composable
 fun GalleryRoute(
@@ -61,28 +47,27 @@ fun GalleryRoute(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val refreshCoordinator = remember { PermissionRefreshCoordinator() }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        refreshCoordinator.onPermissionResult()
-        viewModel.refresh()
+    val refreshCoordinator = remember { FolderPickerRefreshCoordinator() }
+    val folderLauncher = rememberLauncherForActivityResult(ReadOnlyOpenDocumentTree()) { uri ->
+        refreshCoordinator.onPickerResult()
+        if (uri == null) {
+            viewModel.refresh()
+        } else {
+            viewModel.selectFolder(TreeReference(uri.toString()))
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (refreshCoordinator.shouldRefreshOnResume()) {
-            viewModel.refresh()
-        }
+        if (refreshCoordinator.shouldRefreshOnResume()) viewModel.refresh()
     }
 
     GalleryScreen(
         uiState = uiState,
-        onRequestPhotoAccess = {
-            refreshCoordinator.onPermissionRequestStarted()
-            permissionLauncher.launch(AndroidPhotoAccessProvider.requiredPermissions)
+        onSelectFolder = {
+            refreshCoordinator.onPickerStarted()
+            folderLauncher.launch(uiState.selectedTree?.value?.let(Uri::parse))
         },
         onRetry = viewModel::refresh,
-        onPhotoAccessChanged = viewModel::onPhotoAccessFailure,
         modifier = modifier,
     )
 }
@@ -91,34 +76,18 @@ fun GalleryRoute(
 @Composable
 fun GalleryScreen(
     uiState: GalleryUiState,
-    onRequestPhotoAccess: () -> Unit,
+    onSelectFolder: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    onPhotoAccessChanged: () -> Unit = {},
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(text = stringResource(R.string.gallery_title))
-                        if (uiState.hasLoaded) {
-                            Text(
-                                text = stringResource(R.string.photo_count, uiState.photos.size),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-                }
-            )
-        },
+        topBar = { TopAppBar(title = { Text(stringResource(R.string.inspector_title)) }) },
     ) { innerPadding ->
         GalleryContent(
             uiState = uiState,
-            onRequestPhotoAccess = onRequestPhotoAccess,
+            onSelectFolder = onSelectFolder,
             onRetry = onRetry,
-            onPhotoAccessChanged = onPhotoAccessChanged,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -129,72 +98,202 @@ fun GalleryScreen(
 @Composable
 private fun GalleryContent(
     uiState: GalleryUiState,
-    onRequestPhotoAccess: () -> Unit,
+    onSelectFolder: () -> Unit,
     onRetry: () -> Unit,
-    onPhotoAccessChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
-        uiState.isCheckingAccess || (uiState.isLoading && !uiState.hasLoaded) -> {
-            CenteredMessage(modifier = modifier) {
-                CircularProgressIndicator()
-                Text(text = stringResource(R.string.loading_photos))
+        uiState.isCheckingSelection -> CenteredMessage(modifier) {
+            CircularProgressIndicator()
+            Text(stringResource(R.string.checking_folder_selection))
+        }
+
+        uiState.selectedTree == null -> CenteredMessage(modifier) {
+            Text(
+                text = stringResource(R.string.folder_not_selected_title),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Text(stringResource(R.string.folder_not_selected_description))
+            uiState.error?.let { Text(errorMessage(it), color = MaterialTheme.colorScheme.error) }
+            Button(onClick = onSelectFolder) {
+                Text(stringResource(R.string.select_folder))
             }
         }
 
-        uiState.error != null -> {
-            CenteredMessage(modifier = modifier) {
-                Text(
-                    text = when (uiState.error) {
-                        GalleryError.PERMISSION_CHANGED -> stringResource(R.string.photo_permission_changed)
-                        GalleryError.LOAD_FAILED -> stringResource(R.string.photo_load_failed)
-                    }
-                )
-                Button(
-                    onClick = when (uiState.error) {
-                        GalleryError.PERMISSION_CHANGED -> onRequestPhotoAccess
-                        GalleryError.LOAD_FAILED -> onRetry
-                    }
-                ) {
-                    Text(
-                        text = when (uiState.error) {
-                            GalleryError.PERMISSION_CHANGED -> stringResource(R.string.grant_photo_access)
-                            GalleryError.LOAD_FAILED -> stringResource(R.string.retry)
+        else -> InspectionContent(
+            uiState = uiState,
+            onSelectFolder = onSelectFolder,
+            onRetry = onRetry,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun InspectionContent(
+    uiState: GalleryUiState,
+    onSelectFolder: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val filenameTitle = stringResource(R.string.filename_candidate_title)
+    val filenameDescription = stringResource(R.string.filename_candidate_description)
+    val sizeTitle = stringResource(R.string.size_candidate_title)
+    val sizeDescription = stringResource(R.string.size_candidate_description)
+    val highConfidenceTitle = stringResource(R.string.high_confidence_candidate_title)
+    val highConfidenceDescription = stringResource(R.string.high_confidence_candidate_description)
+    LazyColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SelectedFolderCard(
+                folderName = uiState.selectedFolderName,
+                onSelectFolder = onSelectFolder,
+            )
+        }
+
+        if (uiState.isLoading && !uiState.hasInspected) {
+            item {
+                CenteredMessage(Modifier.fillParentMaxHeight(0.6f)) {
+                    CircularProgressIndicator()
+                    Text(stringResource(R.string.inspecting_metadata))
+                }
+            }
+        } else if (uiState.error != null) {
+            item {
+                CenteredMessage(Modifier.fillParentMaxHeight(0.6f)) {
+                    Text(errorMessage(uiState.error), color = MaterialTheme.colorScheme.error)
+                    Button(
+                        onClick = if (uiState.error == GalleryError.LOCAL_FOLDER_REQUIRED) {
+                            onSelectFolder
+                        } else {
+                            onRetry
                         }
-                    )
-                }
-            }
-        }
-
-        uiState.access == PhotoAccess.DENIED -> {
-            CenteredMessage(modifier = modifier) {
-                Text(
-                    text = stringResource(R.string.photo_permission_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Text(text = stringResource(R.string.photo_permission_description))
-                Button(onClick = onRequestPhotoAccess) {
-                    Text(text = stringResource(R.string.grant_photo_access))
-                }
-            }
-        }
-
-        else -> {
-            Column(modifier = modifier) {
-                if (uiState.access == PhotoAccess.PARTIAL) {
-                    PartialAccessBanner(onChangeSelection = onRequestPhotoAccess)
-                }
-                if (uiState.photos.isEmpty()) {
-                    CenteredMessage(modifier = Modifier.fillMaxSize()) {
-                        Text(text = stringResource(R.string.no_photos_found))
+                    ) {
+                        Text(
+                            if (uiState.error == GalleryError.LOCAL_FOLDER_REQUIRED) {
+                                stringResource(R.string.select_folder_again)
+                            } else {
+                                stringResource(R.string.retry)
+                            }
+                        )
                     }
-                } else {
-                    PhotoGrid(
-                        photos = uiState.photos,
-                        onPhotoAccessChanged = onPhotoAccessChanged,
-                        modifier = Modifier.fillMaxSize(),
-                    )
                 }
+            }
+        } else if (uiState.hasInspected) {
+            item {
+                Text(
+                    text = stringResource(R.string.metadata_photo_count, uiState.photoCount),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            candidateSection(
+                title = filenameTitle,
+                description = filenameDescription,
+                groups = uiState.candidates.filenameCandidates,
+            )
+            candidateSection(
+                title = sizeTitle,
+                description = sizeDescription,
+                groups = uiState.candidates.exactSizeCandidates,
+            )
+            candidateSection(
+                title = highConfidenceTitle,
+                description = highConfidenceDescription,
+                groups = uiState.candidates.highConfidenceCandidates,
+            )
+            item {
+                Text(
+                    text = stringResource(R.string.read_only_notice),
+                    modifier = Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.candidateSection(
+    title: String,
+    description: String,
+    groups: List<DuplicateCandidateGroup>,
+) {
+    item {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Text(description, style = MaterialTheme.typography.bodySmall)
+            Text(
+                stringResource(R.string.candidate_group_count, groups.size),
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+    if (groups.isEmpty()) {
+        item {
+            Text(
+                text = stringResource(R.string.no_candidates),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    } else {
+        items(groups) { group -> CandidateGroupCard(group) }
+    }
+}
+
+@Composable
+private fun SelectedFolderCard(
+    folderName: String?,
+    onSelectFolder: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(
+                    R.string.current_folder,
+                    folderName ?: stringResource(R.string.selected_folder_placeholder),
+                ),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(stringResource(R.string.selected_tree_scope))
+            TextButton(
+                onClick = onSelectFolder,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text(stringResource(R.string.change_folder))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateGroupCard(group: DuplicateCandidateGroup) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.candidate_file_count, group.files.size),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            group.files.forEachIndexed { index, photo ->
+                if (index > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                Text(photo.displayName, style = MaterialTheme.typography.bodyLarge)
+                Text(photo.relativePath, style = MaterialTheme.typography.bodySmall)
+                Text(formatFileSize(photo.sizeBytes), style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -214,170 +313,36 @@ private fun CenteredMessage(
 }
 
 @Composable
-private fun PartialAccessBanner(
-    onChangeSelection: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text(text = stringResource(R.string.partial_photo_access))
-            TextButton(
-                onClick = onChangeSelection,
-                modifier = Modifier.align(Alignment.End),
-            ) {
-                Text(text = stringResource(R.string.change_photo_selection))
-            }
-        }
-    }
+private fun errorMessage(error: GalleryError): String = when (error) {
+    GalleryError.ACCESS_LOST -> stringResource(R.string.folder_access_lost)
+    GalleryError.SCAN_FAILED -> stringResource(R.string.folder_inspection_failed)
+    GalleryError.LOCAL_FOLDER_REQUIRED -> stringResource(R.string.local_folder_required)
 }
 
-@Composable
-private fun PhotoGrid(
-    photos: List<PhotoSummary>,
-    onPhotoAccessChanged: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 120.dp),
-        modifier = modifier,
-        contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items(
-            items = photos,
-            key = PhotoSummary::id,
-        ) { photo ->
-            PhotoCard(
-                photo = photo,
-                onPhotoAccessChanged = onPhotoAccessChanged,
-            )
-        }
-    }
+internal fun formatFileSize(sizeBytes: Long?): String {
+    if (sizeBytes == null) return "サイズ不明"
+    if (sizeBytes < 1_024L) return "%,d B".format(Locale.JAPAN, sizeBytes)
+    val kib = sizeBytes / 1_024.0
+    if (kib < 1_024.0) return "%.1f KiB".format(Locale.JAPAN, kib)
+    val mib = kib / 1_024.0
+    if (mib < 1_024.0) return "%.1f MiB".format(Locale.JAPAN, mib)
+    return "%.1f GiB".format(Locale.JAPAN, mib / 1_024.0)
 }
-
-@Composable
-private fun PhotoCard(
-    photo: PhotoSummary,
-    onPhotoAccessChanged: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(1f),
-        shape = RoundedCornerShape(8.dp),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            PhotoThumbnail(
-                photo = photo,
-                onPhotoAccessChanged = onPhotoAccessChanged,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Text(
-                text = photo.displayName,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PhotoThumbnail(
-    photo: PhotoSummary,
-    onPhotoAccessChanged: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val contentResolver = LocalContext.current.contentResolver
-    val thumbnailLoader = remember(contentResolver) {
-        ContentResolverThumbnailLoader(contentResolver)
-    }
-    var measuredSize by remember(photo.uri) { mutableStateOf(IntSize.Zero) }
-    val requestSize = measuredSize.toThumbnailRequestSize()
-    val thumbnailState by produceState<ThumbnailState>(
-        initialValue = ThumbnailState.Loading,
-        key1 = photo.uri,
-        key2 = requestSize,
-    ) {
-        if (requestSize == null) return@produceState
-        value = when (val result = loadThumbnailResult { thumbnailLoader.load(photo.uri, requestSize) }) {
-            is ThumbnailLoadResult.Loaded -> ThumbnailState.Loaded(result.value)
-            ThumbnailLoadResult.PermissionChanged -> {
-                onPhotoAccessChanged()
-                ThumbnailState.Unavailable
-            }
-            ThumbnailLoadResult.Unavailable -> ThumbnailState.Unavailable
-        }
-    }
-    val measuredModifier = modifier.onSizeChanged { measuredSize = it }
-
-    when (val state = thumbnailState) {
-        is ThumbnailState.Loaded -> Image(
-            bitmap = state.bitmap,
-            contentDescription = photo.displayName,
-            modifier = measuredModifier,
-            contentScale = ContentScale.Crop,
-        )
-
-        ThumbnailState.Loading,
-        ThumbnailState.Unavailable -> {
-            Box(
-                modifier = measuredModifier.background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state == ThumbnailState.Unavailable) {
-                    Text(
-                        text = stringResource(R.string.thumbnail_unavailable),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-        }
-    }
-}
-
-private sealed interface ThumbnailState {
-    data object Loading : ThumbnailState
-
-    data object Unavailable : ThumbnailState
-
-    data class Loaded(val bitmap: ImageBitmap) : ThumbnailState
-}
-
-private fun IntSize.toThumbnailRequestSize(): Size? {
-    if (width <= 0 || height <= 0) return null
-    return Size(
-        width.coerceAtMost(MAX_THUMBNAIL_EDGE_PX),
-        height.coerceAtMost(MAX_THUMBNAIL_EDGE_PX),
-    )
-}
-
-private const val MAX_THUMBNAIL_EDGE_PX = 512
 
 @Preview(showBackground = true)
 @Composable
-private fun PermissionPreview() {
+private fun GalleryScreenPreview() {
     GalaxyPhotoInspectorTheme {
         GalleryScreen(
             uiState = GalleryUiState(
-                isCheckingAccess = false,
-                access = PhotoAccess.DENIED,
+                isCheckingSelection = false,
+                selectedTree = TreeReference("content://local/tree/example"),
+                selectedFolderName = "Camera",
+                hasInspected = true,
+                photoCount = 0,
+                candidates = DuplicateCandidates(),
             ),
-            onRequestPhotoAccess = {},
+            onSelectFolder = {},
             onRetry = {},
         )
     }
