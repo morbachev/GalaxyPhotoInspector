@@ -9,7 +9,7 @@ internal enum class GalleryView {
     DUPLICATE_DETAIL,
 }
 
-/** Single back policy shared by the TopAppBar and Android's system Back dispatcher. */
+/** Internal destination policy used only by Android's system/gesture Back dispatcher. */
 internal fun GalleryView.backDestination(deletionControlsLocked: Boolean): GalleryView {
     if (deletionControlsLocked) return this
     return when (this) {

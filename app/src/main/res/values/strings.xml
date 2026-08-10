@@ -2,7 +2,6 @@
     <string name="app_name">Galaxy Photo Inspector</string>
     <string name="inspector_title">写真整理の調査結果</string>
     <string name="updating_title">更新中</string>
-    <string name="back">戻る</string>
     <string name="cancel">キャンセル</string>
     <string name="folder_not_selected_title">対象フォルダは未選択です</string>
     <string name="folder_not_selected_description">フォルダを選ぶまで写真は読み取りません。選択したフォルダと、その配下だけを解析します。</string>
@@ -177,6 +176,35 @@
     <string name="reason_primary_structure_unconfirmed">静止画側構造未確認</string>
     <string name="reason_video_unconfirmed">動画ISOBMFF構造未確認</string>
     <string name="reason_video_track_unconfirmed">Format 1 metadataとftypは確認済み・実動画track未確認</string>
+    <string name="standard_motion_investigation">Standard / Google Motion Photo</string>
+    <string name="samsung_motion_investigation">Samsung / Galaxy Motion investigation</string>
+    <string name="samsung_investigation_notice">Samsung固有形式は未確定です。表示された証拠だけでMotion Photoとは判定しません。</string>
+    <string name="samsung_evidence_level">Samsung固有証拠レベル</string>
+    <string name="samsung_investigation_reason">Samsung調査理由</string>
+    <string name="samsung_observations">観測事項</string>
+    <string name="jpeg_structure_section">JPEG marker / segment構造</string>
+    <string name="jpeg_scan_summary">JPEG: %1$s / 完走: %2$s / marker: %3$d / 省略: %4$d</string>
+    <string name="jpeg_segment_line">%1$s (%2$s) offset=%3$d total=%4$d payload=%5$s</string>
+    <string name="jpeg_segment_classification">分類: %1$s</string>
+    <string name="prefix_hex">先頭HEX</string>
+    <string name="prefix_ascii">先頭ASCII</string>
+    <string name="jpeg_eoi_offset">JPEG EOI offset</string>
+    <string name="jpeg_file_length">File length (bytes)</string>
+    <string name="bytes_after_eoi">EOI後byte数</string>
+    <string name="post_eoi_section">JPEG EOI後付加データ</string>
+    <string name="post_eoi_present">付加データあり</string>
+    <string name="post_eoi_summary">length=%1$d / scanned=%2$d / truncated=%3$s</string>
+    <string name="known_signatures">限定signature</string>
+    <string name="exif_interface_readable">ExifInterface解析</string>
+    <string name="exif_app1_present">Exif APP1 segment</string>
+    <string name="exif_tiff_present">Exif TIFF header</string>
+    <string name="provider_metadata_section">Document / MediaStore公開metadata</string>
+    <string name="mediastore_uri_available">MediaStore URI変換</string>
+    <string name="provider_xmp_result">MediaStore XMP標準判定</string>
+    <string name="related_files_section">選択tree内の関連ファイル候補</string>
+    <string name="related_scan_summary">親フォルダ内 %1$d件を確認 / 上限到達: %2$s</string>
+    <string name="related_file_line">%1$s / %2$s / %3$s / %4$s</string>
+    <string name="unavailable_reason">取得不能理由</string>
     <string name="reason_unsupported_format">未対応形式</string>
     <string name="reason_read_error">読取エラー</string>
     <string name="reason_not_analyzed">未解析</string>

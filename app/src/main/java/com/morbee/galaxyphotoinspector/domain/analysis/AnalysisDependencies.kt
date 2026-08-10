@@ -11,7 +11,7 @@ fun interface PhotoContentAnalyzer {
 }
 
 fun interface MotionPhotoDiagnosticAnalyzer {
-    suspend fun diagnose(photo: PhotoMetadata): MotionPhotoDiagnostic
+    suspend fun diagnose(photo: PhotoMetadata, selectedTree: TreeReference): MotionPhotoDiagnostic
 }
 
 interface AnalysisCache {

@@ -213,6 +213,7 @@ private object MotionPhotoXmpParser {
     }
 }
 
+/** Google/Android Motion Photo Format 1 detector; Samsung investigation is intentionally separate. */
 internal object MotionPhotoDetector {
     fun detect(
         xmp: ByteArray?,

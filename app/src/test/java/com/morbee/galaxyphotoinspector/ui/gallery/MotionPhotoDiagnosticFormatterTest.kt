@@ -6,6 +6,15 @@ import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoEvidence
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.MotionPrimaryFormat
+import com.morbee.galaxyphotoinspector.domain.model.JpegSegmentEvidence
+import com.morbee.galaxyphotoinspector.domain.model.JpegStructureEvidence
+import com.morbee.galaxyphotoinspector.domain.model.PostEoiEvidence
+import com.morbee.galaxyphotoinspector.domain.model.ProviderColumnEvidence
+import com.morbee.galaxyphotoinspector.domain.model.ProviderColumnState
+import com.morbee.galaxyphotoinspector.domain.model.ProviderMetadataEvidence
+import com.morbee.galaxyphotoinspector.domain.model.RelatedFileEvidence
+import com.morbee.galaxyphotoinspector.domain.model.RelatedFileInvestigation
+import com.morbee.galaxyphotoinspector.domain.model.RelatedFileRelation
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,6 +51,49 @@ class MotionPhotoDiagnosticFormatterTest {
                 estimatedVideoLengthBytes = 4_096L,
             ),
             boundedTailScanBytes = 10_000L,
+            jpegStructure = JpegStructureEvidence(
+                isJpeg = true,
+                scanComplete = true,
+                segments = listOf(
+                    JpegSegmentEvidence(
+                        markerName = "APP4",
+                        markerCode = "0xFFE4",
+                        offset = 12L,
+                        totalLengthBytes = 40L,
+                        prefixHex = "73 65 63 72 65 74",
+                        prefixAscii = "private-file-name.jpg",
+                    )
+                ),
+                eoiOffset = 9_000L,
+                bytesAfterEoi = 1_000L,
+                postEoi = PostEoiEvidence(
+                    lengthBytes = 1_000L,
+                    scannedBytes = 1_000L,
+                    prefixHex = "00 00 00 10",
+                    prefixAscii = "private-path-value",
+                ),
+            ),
+            providerMetadata = ProviderMetadataEvidence(
+                mediaStoreUriAvailable = true,
+                mediaStoreColumns = listOf(
+                    ProviderColumnEvidence(
+                        columnName = "document_id",
+                        state = ProviderColumnState.PRESENT,
+                        safeSummary = "PRESENT_REDACTED",
+                    )
+                ),
+            ),
+            relatedFiles = RelatedFileInvestigation(
+                scannedEntries = 2,
+                files = listOf(
+                    RelatedFileEvidence(
+                        displayName = "private-related.mp4",
+                        mimeType = "video/mp4",
+                        sizeBytes = 120L,
+                        relations = listOf(RelatedFileRelation.POSSIBLE_VIDEO_PAIR),
+                    )
+                ),
+            ),
         )
 
         val text = report.toDiagnosticText()
@@ -52,9 +104,15 @@ class MotionPhotoDiagnosticFormatterTest {
         assertFalse(text.contains("content://selected/document/42"))
         assertFalse(text.contains("sample.jpg"))
         assertFalse(text.contains("private-value"))
+        assertFalse(text.contains("private-file-name.jpg"))
+        assertFalse(text.contains("private-path-value"))
+        assertFalse(text.contains("private-related.mp4"))
         assertFalse(text.contains("Document URI"))
         assertFalse(text.contains("Display name"))
         assertFalse(text.contains("<x:xmpmeta"))
         assertFalse(text.contains("image bytes"))
+        assertTrue(text.contains("APP4 0xFFE4"))
+        assertTrue(text.contains("bytes after EOI: 1000"))
+        assertTrue(text.contains("SAMSUNG_FORMAT_NOT_YET_IDENTIFIED"))
     }
 }

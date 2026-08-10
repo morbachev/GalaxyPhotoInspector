@@ -168,7 +168,10 @@ fun GalleryRoute(
             diagnosticJob = coroutineScope.launch {
                 diagnosticState = try {
                     MotionPhotoDiagnosticUiState.Ready(
-                        motionPhotoDiagnosticAnalyzer.diagnose(photo)
+                        motionPhotoDiagnosticAnalyzer.diagnose(
+                            photo,
+                            requireNotNull(uiState.folderAccess).tree,
+                        )
                     )
                 } catch (exception: CancellationException) {
                     throw exception
@@ -308,16 +311,6 @@ fun GalleryScreen(
                             titleFor(view)
                         }
                     )
-                },
-                navigationIcon = {
-                    if (view != GalleryView.OVERVIEW) {
-                        TextButton(
-                            onClick = navigateBack,
-                            enabled = !navigationLocked,
-                        ) {
-                            Text(stringResource(R.string.back))
-                        }
-                    }
                 },
                 actions = {
                     if (view == GalleryView.OVERVIEW && uiState.folderAccess != null) {
@@ -1107,6 +1100,10 @@ private fun MotionPhotoDiagnosticReport(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Text(
+                        stringResource(R.string.standard_motion_investigation),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                     Text(report.currentStatus.displayName(), style = MaterialTheme.typography.headlineSmall)
                     Text(
                         report.currentReason.displayName(),
@@ -1128,6 +1125,18 @@ private fun MotionPhotoDiagnosticReport(
                 DiagnosticLine(stringResource(R.string.exif_make), report.exifMake.orUnknown())
                 DiagnosticLine(stringResource(R.string.exif_model), report.exifModel.orUnknown())
                 DiagnosticLine(stringResource(R.string.exif_software), report.exifSoftware.orUnknown())
+                DiagnosticLine(
+                    stringResource(R.string.exif_interface_readable),
+                    yesNo(report.exifInterfaceReadable),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.exif_app1_present),
+                    yesNo(report.jpegStructure.exifApp1Present),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.exif_tiff_present),
+                    yesNo(report.jpegStructure.exifTiffHeaderPresent),
+                )
             }
         }
         item {
@@ -1232,6 +1241,170 @@ private fun MotionPhotoDiagnosticReport(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+        item {
+            val jpeg = report.jpegStructure
+            DiagnosticSection(stringResource(R.string.jpeg_structure_section)) {
+                Text(
+                    stringResource(
+                        R.string.jpeg_scan_summary,
+                        yesNo(jpeg.isJpeg),
+                        yesNo(jpeg.scanComplete),
+                        jpeg.segmentCount,
+                        jpeg.omittedSegmentCount,
+                    )
+                )
+                DiagnosticLine(
+                    stringResource(R.string.jpeg_eoi_offset),
+                    jpeg.eoiOffset?.toString().orUnknown(),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.jpeg_file_length),
+                    report.fileSizeBytes?.toString().orUnknown(),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.bytes_after_eoi),
+                    jpeg.bytesAfterEoi?.toString().orUnknown(),
+                )
+                jpeg.issue?.let { DiagnosticLine("scan issue", it) }
+                jpeg.segments.take(MAX_UI_DIAGNOSTIC_SEGMENTS).forEach { segment ->
+                    HorizontalDivider()
+                    Text(
+                        stringResource(
+                            R.string.jpeg_segment_line,
+                            segment.markerName,
+                            segment.markerCode,
+                            segment.offset,
+                            segment.totalLengthBytes,
+                            segment.payloadLengthBytes?.toString() ?: "-",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (segment.classifications.isNotEmpty()) {
+                        Text(
+                            stringResource(
+                                R.string.jpeg_segment_classification,
+                                segment.classifications.joinToString(),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    segment.prefixHex?.let {
+                        DiagnosticLine(stringResource(R.string.prefix_hex), it)
+                    }
+                    segment.prefixAscii?.let {
+                        DiagnosticLine(stringResource(R.string.prefix_ascii), it)
+                    }
+                }
+                if (jpeg.segments.size > MAX_UI_DIAGNOSTIC_SEGMENTS) {
+                    Text("表示上限: $MAX_UI_DIAGNOSTIC_SEGMENTS segments")
+                }
+            }
+        }
+        item {
+            DiagnosticSection(stringResource(R.string.post_eoi_section)) {
+                val postEoi = report.jpegStructure.postEoi
+                DiagnosticLine(
+                    stringResource(R.string.post_eoi_present),
+                    yesNo(postEoi != null),
+                )
+                if (postEoi != null) {
+                    Text(
+                        stringResource(
+                            R.string.post_eoi_summary,
+                            postEoi.lengthBytes,
+                            postEoi.scannedBytes,
+                            yesNo(postEoi.scanTruncated),
+                        )
+                    )
+                    postEoi.prefixHex?.let {
+                        DiagnosticLine(stringResource(R.string.prefix_hex), it)
+                    }
+                    postEoi.prefixAscii?.let {
+                        DiagnosticLine(stringResource(R.string.prefix_ascii), it)
+                    }
+                    DiagnosticCollection(
+                        stringResource(R.string.known_signatures),
+                        postEoi.signatures,
+                    )
+                }
+            }
+        }
+        item {
+            val provider = report.providerMetadata
+            DiagnosticSection(stringResource(R.string.provider_metadata_section)) {
+                DiagnosticLine(
+                    stringResource(R.string.mediastore_uri_available),
+                    yesNo(provider.mediaStoreUriAvailable),
+                )
+                (provider.documentColumns + provider.mediaStoreColumns).forEach { column ->
+                    DiagnosticLine(
+                        column.columnName,
+                        buildString {
+                            append(column.state.name)
+                            column.safeSummary?.let { append(" / ").append(it) }
+                        },
+                    )
+                }
+                provider.providerXmpStatus?.let { status ->
+                    DiagnosticLine(
+                        stringResource(R.string.provider_xmp_result),
+                        "$status / ${provider.providerXmpReason ?: "UNKNOWN"}",
+                    )
+                }
+            }
+        }
+        item {
+            val related = report.relatedFiles
+            DiagnosticSection(stringResource(R.string.related_files_section)) {
+                Text(
+                    stringResource(
+                        R.string.related_scan_summary,
+                        related.scannedEntries,
+                        yesNo(related.scanLimitReached),
+                    )
+                )
+                related.unavailableReason?.let {
+                    DiagnosticLine(stringResource(R.string.unavailable_reason), it)
+                }
+                related.files.forEach { relatedFile ->
+                    Text(
+                        stringResource(
+                            R.string.related_file_line,
+                            relatedFile.displayName,
+                            relatedFile.mimeType,
+                            formatFileSize(relatedFile.sizeBytes),
+                            relatedFile.relations.joinToString(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (related.files.isEmpty() && related.unavailableReason == null) {
+                    Text(stringResource(R.string.none))
+                }
+            }
+        }
+        item {
+            val samsung = report.samsungInvestigation
+            DiagnosticSection(stringResource(R.string.samsung_motion_investigation)) {
+                Text(
+                    stringResource(R.string.samsung_investigation_notice),
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                DiagnosticLine(stringResource(R.string.motion_status), samsung.result.name)
+                DiagnosticLine(
+                    stringResource(R.string.samsung_investigation_reason),
+                    samsung.reason.name,
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_evidence_level),
+                    samsung.evidenceLevel.name,
+                )
+                DiagnosticCollection(
+                    stringResource(R.string.samsung_observations),
+                    samsung.observations,
+                )
             }
         }
         if (report.notes.isNotEmpty()) {
@@ -2014,3 +2187,4 @@ private val TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"
 private const val DEFAULT_THRESHOLD_MIB = 10
 private const val INITIAL_DETAIL_LIMIT = 200
 private const val DETAIL_PAGE_SIZE = 200
+private const val MAX_UI_DIAGNOSTIC_SEGMENTS = 80

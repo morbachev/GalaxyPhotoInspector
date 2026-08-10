@@ -3,12 +3,48 @@ package com.morbee.galaxyphotoinspector.data.metadata
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 class MotionPhotoDiagnosticScannerTest {
+    @Test
+    fun normalJpegSeparatesHeaderEntropyAndEoi() {
+        val bytes = jpegWithEntropy(
+            headerSegments = arrayOf(
+                segment(0xe0, "JFIF\u0000synthetic".encodeToByteArray()),
+                segment(0xdb, byteArrayOf(1, 2, 3)),
+                segment(0xc4, byteArrayOf(4, 5, 6)),
+                segment(0xc0, byteArrayOf(7, 8, 9)),
+            ),
+            entropy = byteArrayOf(1, 2, 3, 4),
+        )
+
+        val result = inspectStructure(bytes).evidence
+
+        assertTrue(result.isJpeg)
+        assertTrue(result.scanComplete)
+        assertEquals(0L, result.bytesAfterEoi)
+        assertTrue(result.segments.map { it.markerName }.containsAll(
+            listOf("SOI", "APP0", "DQT", "DHT", "SOF0", "SOS", "EOI")
+        ))
+    }
+
+    @Test
+    fun exifApp1AndTiffHeaderAreReportedSeparatelyFromExifInterface() {
+        val exif = "Exif\u0000\u0000".encodeToByteArray() +
+            byteArrayOf('I'.code.toByte(), 'I'.code.toByte(), 0x2a, 0x00)
+
+        val result = inspectStructure(jpeg(app1(exif))).evidence
+
+        assertTrue(result.exifApp1Present)
+        assertTrue(result.exifTiffHeaderPresent)
+        assertTrue(result.segments.any { "EXIF_TIFF" in it.classifications })
+    }
+
     @Test
     fun readsStandardJpegApp1Xmp() {
         val xmp = "<x:xmpmeta>synthetic</x:xmpmeta>".encodeToByteArray()
@@ -83,6 +119,30 @@ class MotionPhotoDiagnosticScannerTest {
     }
 
     @Test
+    fun app2ThroughApp15AreEnumeratedWithoutDumpingBodies() {
+        val segments = (2..15).map { app ->
+            segment(0xe0 + app, byteArrayOf(app.toByte(), 0x80.toByte(), 0x81.toByte()))
+        }.toTypedArray()
+
+        val evidence = inspectStructure(jpeg(*segments)).evidence
+
+        assertTrue((2..15).all { app -> evidence.segments.any { it.markerName == "APP$app" } })
+        assertTrue(evidence.segments.all { (it.prefixHex?.length ?: 0) <= 71 })
+    }
+
+    @Test
+    fun unknownAppSignatureRemainsUnclassifiedAndBounded() {
+        val payload = ByteArray(4_096) { 0x80.toByte() }
+
+        val app = inspectStructure(jpeg(segment(0xe4, payload))).evidence.segments
+            .first { it.markerName == "APP4" }
+
+        assertTrue(app.classifications.isEmpty())
+        assertNotNull(app.prefixHex)
+        assertTrue(app.prefixHex!!.split(' ').size <= MAX_SEGMENT_PREFIX_BYTES)
+    }
+
+    @Test
     fun tailFtypIsFoundAndPlainTextIsNotEnough() {
         val withBox = ByteArray(256).also { box -> ftypBox().copyInto(box, 180) }
         val plainText = ByteArray(256).also { bytes ->
@@ -96,6 +156,55 @@ class MotionPhotoDiagnosticScannerTest {
     @Test
     fun noTailFtypReturnsNull() {
         assertNull(scanTail(ByteArray(512)).ftypOffset)
+    }
+
+    @Test
+    fun eoiImmediatelyAtEndHasNoPostEoiEvidence() {
+        val result = inspectStructure(jpeg()).evidence
+
+        assertEquals(2L, result.eoiOffset)
+        assertEquals(0L, result.bytesAfterEoi)
+        assertNull(result.postEoi)
+    }
+
+    @Test
+    fun arbitraryNonFtypPostEoiDataIsReportedWithoutPromotion() {
+        val appended = byteArrayOf(0x13, 0x37, 0x42, 0x24)
+        val result = inspectStructure(jpeg() + appended).evidence
+
+        assertEquals(appended.size.toLong(), result.bytesAfterEoi)
+        assertEquals(appended.size.toLong(), result.postEoi?.lengthBytes)
+        assertFalse(result.postEoi?.signatures.orEmpty().any { "FTYP" in it })
+    }
+
+    @Test
+    fun postEoiKnownMagicIsReportedWithBoundedRelativeOffsets() {
+        val appended = ByteArray(64).also { bytes ->
+            byteArrayOf(0xff.toByte(), 0xd8.toByte()).copyInto(bytes, 8)
+            byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04).copyInto(bytes, 32)
+        }
+
+        val post = inspectStructure(jpeg() + appended).evidence.postEoi
+
+        assertTrue(post?.signatures.orEmpty().contains("JPEG_SOI@8"))
+        assertTrue(post?.signatures.orEmpty().contains("ZIP_LOCAL_HEADER@32"))
+        assertTrue(post?.signatures.orEmpty().size <= 32)
+    }
+
+    @Test
+    fun entropyStuffingAndRestartMarkersAreNotMistakenForMetadata() {
+        val entropy = byteArrayOf(
+            0x11,
+            0xff.toByte(), 0x00,
+            0x22,
+            0xff.toByte(), 0xd0.toByte(),
+            0x33,
+        )
+        val result = inspectStructure(jpegWithEntropy(emptyArray(), entropy)).evidence
+
+        assertTrue(result.scanComplete)
+        assertEquals(0L, result.bytesAfterEoi)
+        assertEquals(listOf("SOI", "SOS", "EOI"), result.segments.map { it.markerName })
     }
 
     @Test
@@ -171,8 +280,73 @@ class MotionPhotoDiagnosticScannerTest {
         }
     }
 
+    @Test
+    fun veryLongFfRunChecksCancellationInsideMarkerFillLoop() {
+        var checkpoints = 0
+        val bytes = byteArrayOf(0xff.toByte(), 0xd8.toByte()) +
+            ByteArray(64 * 1024) { 0xff.toByte() } + byteArrayOf(0xd9.toByte())
+
+        try {
+            MotionPhotoDiagnosticScanner.inspectJpegStructure(
+                ByteArrayReader(bytes),
+                bytes.size.toLong(),
+            ) {
+                checkpoints++
+                if (checkpoints == 5) throw CancellationException("synthetic cancellation")
+            }
+            fail("Expected cancellation")
+        } catch (_: CancellationException) {
+            assertEquals(5, checkpoints)
+        }
+    }
+
+    @Test
+    fun manyFtypCandidatesHitBoundedCandidateLimit() {
+        val bytes = ByteArray(16 * 300)
+        repeat(300) { index -> ftypBox().copyInto(bytes, index * 16) }
+
+        val result = scanTail(bytes)
+
+        assertTrue(result.candidateLimitReached)
+    }
+
+    @Test
+    fun cancellationIsCheckedInsideSingleLargeTailChunk() {
+        var checkpoints = 0
+        val bytes = ByteArray(TAIL_SCAN_CHUNK_BYTES)
+
+        try {
+            MotionPhotoDiagnosticScanner.scanTailForIsoBmff(
+                ByteArrayReader(bytes),
+                bytes.size.toLong(),
+            ) {
+                checkpoints++
+                if (checkpoints == 5) throw CancellationException("synthetic cancellation")
+            }
+            fail("Expected cancellation")
+        } catch (_: CancellationException) {
+            assertEquals(5, checkpoints)
+        }
+    }
+
+    @Test
+    fun recordedSegmentOutputHasHardLimit() {
+        val segments = Array(300) { segment(0xe2, byteArrayOf(0x80.toByte())) }
+
+        val result = inspectStructure(jpeg(*segments)).evidence
+
+        assertEquals(MAX_RECORDED_JPEG_SEGMENTS, result.segments.size)
+        assertTrue(result.omittedSegmentCount > 0)
+    }
+
     private fun inspect(bytes: ByteArray): JpegXmpInspection =
         MotionPhotoDiagnosticScanner.inspectJpegXmp(
+            ByteArrayReader(bytes),
+            bytes.size.toLong(),
+        )
+
+    private fun inspectStructure(bytes: ByteArray): JpegStructureScan =
+        MotionPhotoDiagnosticScanner.inspectJpegStructure(
             ByteArrayReader(bytes),
             bytes.size.toLong(),
         )
@@ -196,6 +370,15 @@ private fun jpeg(vararg segments: ByteArray): ByteArray =
     byteArrayOf(0xff.toByte(), 0xd8.toByte()) +
         segments.fold(ByteArray(0)) { all, segment -> all + segment } +
         byteArrayOf(0xff.toByte(), 0xd9.toByte())
+
+private fun jpegWithEntropy(
+    headerSegments: Array<ByteArray>,
+    entropy: ByteArray,
+): ByteArray = byteArrayOf(0xff.toByte(), 0xd8.toByte()) +
+    headerSegments.fold(ByteArray(0)) { all, segment -> all + segment } +
+    segment(0xda, ByteArray(0)) +
+    entropy +
+    byteArrayOf(0xff.toByte(), 0xd9.toByte())
 
 private fun app1(payload: ByteArray): ByteArray = segment(0xe1, payload)
 

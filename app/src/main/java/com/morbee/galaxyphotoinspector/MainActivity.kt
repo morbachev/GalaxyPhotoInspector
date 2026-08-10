@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
         PhotoDeletionCoordinator(applicationContext)
     }
     private val motionPhotoDiagnosticAnalyzer by lazy {
-        AndroidMotionPhotoDiagnosticAnalyzer(contentResolver)
+        AndroidMotionPhotoDiagnosticAnalyzer(applicationContext)
     }
 
     private val galleryViewModel: GalleryViewModel by viewModels {

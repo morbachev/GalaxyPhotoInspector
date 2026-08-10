@@ -272,7 +272,8 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         }
 
         val deletionFile = "src/main/java/com/morbee/galaxyphotoinspector/data/deletion/PhotoDeletionCoordinator.kt"
-        val allowedMediaStoreMembers = setOf("getMediaUri", "createDeleteRequest", "AUTHORITY")
+        val diagnosticFile =
+            "src/main/java/com/morbee/galaxyphotoinspector/data/metadata/AndroidDiagnosticEvidenceSource.kt"
         val mediaStoreUsages = sourceFiles.flatMap { file ->
             val path = "src/main/java/" +
                 file.relativeTo(sourceDirectory.get().asFile).invariantSeparatorsPath
@@ -280,18 +281,26 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
                 MediaStoreUsage(path, match.groupValues[1])
             }.toList()
         }
-        val unexpectedMediaStoreUsages = mediaStoreUsages.filter { usage ->
-            usage.path != deletionFile || usage.member !in allowedMediaStoreMembers
+        val unexpectedMediaStoreUsages = mediaStoreUsages.filterNot { usage ->
+            (usage.path == deletionFile && usage.member in DELETION_MEDIA_STORE_MEMBERS) ||
+                (usage.path == diagnosticFile && usage.member in DIAGNOSTIC_MEDIA_STORE_MEMBERS)
         }
         check(unexpectedMediaStoreUsages.isEmpty()) {
-            "MediaStore is isolated to the OS-confirmed deletion coordinator: " +
+            "MediaStore usage escaped the deletion or read-only diagnostic boundary: " +
                 unexpectedMediaStoreUsages.joinToString { "${it.path}: MediaStore.${it.member}" }
         }
-        check(mediaStoreUsages.count { it.member == "getMediaUri" } == 1) {
-            "Exactly one MediaStore.getMediaUri call is required."
+        check(mediaStoreUsages.count { it.member == "getMediaUri" } == 2) {
+            "Exactly two MediaStore.getMediaUri calls are required: deletion validation and diagnosis."
         }
         check(mediaStoreUsages.count { it.member == "createDeleteRequest" } == 1) {
             "Exactly one MediaStore.createDeleteRequest call is required."
+        }
+
+        val gallerySource = sourceFiles.single {
+            it.invariantSeparatorsPath.endsWith("/ui/gallery/GalleryScreen.kt")
+        }.readText()
+        check("navigationIcon =" !in gallerySource) {
+            "TopAppBar must not expose a separate header Back action."
         }
     }
 
@@ -299,6 +308,10 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
 
     companion object {
         private val MEDIA_STORE_MEMBER = Regex("""MediaStore\.([A-Za-z0-9_]+)""")
+        private val DELETION_MEDIA_STORE_MEMBERS =
+            setOf("getMediaUri", "createDeleteRequest", "AUTHORITY")
+        private val DIAGNOSTIC_MEDIA_STORE_MEMBERS =
+            setOf("getMediaUri", "MediaColumns", "AUTHORITY")
     }
 }
 
@@ -362,8 +375,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)
