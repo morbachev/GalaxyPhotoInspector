@@ -7,6 +7,26 @@ import org.junit.Test
 
 class PhotoDeletionTransactionValidatorTest {
     @Test
+    fun selectionSnapshotDefensivelyCopiesAndCannotBeMutated() {
+        val mutablePhotos = mutableListOf(photo("selected"))
+        val snapshot = DeletionSelectionSnapshot(
+            token = 1L,
+            selectionGeneration = 1L,
+            selectedTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADCIM",
+            photos = mutablePhotos,
+        )
+        mutablePhotos.clear()
+
+        val mutationFailure = runCatching {
+            @Suppress("UNCHECKED_CAST")
+            (snapshot.photos as MutableList<DeletionPhotoSnapshot>).clear()
+        }.exceptionOrNull()
+
+        assertEquals(1, snapshot.photos.size)
+        assertTrue(mutationFailure is UnsupportedOperationException)
+    }
+
+    @Test
     fun missingCurrentFileRejectsWholeRequest() = runTest {
         val source = FakeCurrentPhotoSource()
         val result = validator(source).prepare(selection(photo("missing")))

@@ -1,6 +1,7 @@
 package com.morbee.galaxyphotoinspector.data.deletion
 
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
+import java.util.Collections
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -23,8 +24,10 @@ class DeletionSelectionSnapshot internal constructor(
     val token: Long,
     val selectionGeneration: Long,
     val selectedTreeUri: String,
-    val photos: List<DeletionPhotoSnapshot>,
+    photos: List<DeletionPhotoSnapshot>,
 ) {
+    val photos: List<DeletionPhotoSnapshot> = photos.immutableCopy()
+
     override fun equals(other: Any?): Boolean = other is DeletionSelectionSnapshot &&
         token == other.token &&
         selectionGeneration == other.selectionGeneration &&
@@ -71,25 +74,30 @@ sealed interface DeletionFinalizationResult {
 
 class PreparedPhotoDeletion internal constructor(
     val selection: DeletionSelectionSnapshot,
-    internal val verifiedTargets: List<CurrentPhotoIdentity>,
+    verifiedTargets: List<CurrentPhotoIdentity>,
 ) {
+    internal val verifiedTargets: List<CurrentPhotoIdentity> = verifiedTargets.immutableCopy()
     val selectedCount: Int = selection.photos.size
     val photos: List<DeletionPhotoSnapshot> = selection.photos
 }
 
 class FinalizedPhotoDeletion internal constructor(
     val selection: DeletionSelectionSnapshot,
-    internal val verifiedTargets: List<CurrentPhotoIdentity>,
+    verifiedTargets: List<CurrentPhotoIdentity>,
 ) {
-    internal val mediaUris: List<String> = verifiedTargets.map(CurrentPhotoIdentity::mediaUri)
+    internal val verifiedTargets: List<CurrentPhotoIdentity> = verifiedTargets.immutableCopy()
+    internal val mediaUris: List<String> =
+        this.verifiedTargets.map(CurrentPhotoIdentity::mediaUri).immutableCopy()
 }
 
 /** Created by GalleryViewModel only after the active token and generation were rechecked. */
 class DeletionRequestAuthorization internal constructor(
     internal val token: Long,
     internal val selectionGeneration: Long,
-    internal val mediaUris: List<String>,
-)
+    mediaUris: List<String>,
+) {
+    internal val mediaUris: List<String> = mediaUris.immutableCopy()
+}
 
 /**
  * Pure fail-closed validator used for both preparation and the final check immediately before the
@@ -181,3 +189,6 @@ private fun DeletionPhotoSnapshot.matches(current: CurrentPhotoIdentity): Boolea
 }
 
 private const val CANCELLATION_CHECK_INTERVAL = 32
+
+private fun <T> List<T>.immutableCopy(): List<T> =
+    Collections.unmodifiableList(ArrayList(this))
