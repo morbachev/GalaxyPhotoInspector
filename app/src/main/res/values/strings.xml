@@ -1,3 +1,16 @@
 <resources>
-    <string name="app_name">GalaxyPhotoInspector</string>
+    <string name="app_name">Galaxy Photo Inspector</string>
+    <string name="gallery_title">写真インベントリ</string>
+    <string name="photo_count">%,d枚</string>
+    <string name="loading_photos">写真を読み込んでいます</string>
+    <string name="photo_permission_title">写真へのアクセスが必要です</string>
+    <string name="photo_permission_description">端末内の写真を読み取り専用で調査します。写真の変更や削除は行いません。</string>
+    <string name="grant_photo_access">写真へのアクセスを選ぶ</string>
+    <string name="photo_permission_changed">写真へのアクセス権が変更されました。</string>
+    <string name="photo_load_failed">写真一覧を読み込めませんでした。</string>
+    <string name="retry">再試行</string>
+    <string name="no_photos_found">アクセス可能な写真がありません。</string>
+    <string name="partial_photo_access">選択した写真だけを表示しています。</string>
+    <string name="change_photo_selection">選択を変更</string>
+    <string name="thumbnail_unavailable">読込不可</string>
 </resources>

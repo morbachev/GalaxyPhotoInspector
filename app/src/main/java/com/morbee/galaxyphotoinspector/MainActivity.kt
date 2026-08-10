@@ -4,44 +4,28 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.activity.viewModels
+import com.morbee.galaxyphotoinspector.data.mediastore.MediaStorePhotoRepository
+import com.morbee.galaxyphotoinspector.data.permission.AndroidPhotoAccessProvider
+import com.morbee.galaxyphotoinspector.ui.gallery.GalleryRoute
+import com.morbee.galaxyphotoinspector.ui.gallery.GalleryViewModel
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
 
 class MainActivity : ComponentActivity() {
+    private val galleryViewModel: GalleryViewModel by viewModels {
+        GalleryViewModel.Factory(
+            photoRepository = MediaStorePhotoRepository(contentResolver),
+            photoAccessProvider = AndroidPhotoAccessProvider(applicationContext),
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             GalaxyPhotoInspectorTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+                GalleryRoute(viewModel = galleryViewModel)
             }
         }
-    }
-}
-
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    GalaxyPhotoInspectorTheme {
-        Greeting("Android")
     }
 }
