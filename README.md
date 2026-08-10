@@ -12,12 +12,13 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - EXIF SoftwareとMotion Photoの判定理由を取得し、必要最小限のメタデータとして保存する。
 - 実行端末の `Build.MANUFACTURER` / `Build.MODEL` とEXIFを正規化比較し、「現在端末」「現在端末以外」「UNKNOWN」に分類する。
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
-- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。
+- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。ただし現行版は動画trackを解析しないため、metadataと`ftyp`まで一致しても `UNKNOWN / VIDEO_TRACK_UNCONFIRMED` とする。
 - Motion Photo、UNKNOWN、NOT_MOTIONの各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
 - 写真ごとのMotion Photo診断画面で、Document URI、MIME、サイズ、EXIF、XMP取得元、関連namespace/property、Container項目、ISOBMFF確認状況、推定offset/長さ、判定理由を要約表示する。
 - JPEGではExifInterfaceのXMPとは別の標準APP1 XMPを限定探索し、異なる情報があった場合は診断材料としてだけ表示する。これだけで本判定を上書きしない。
-- 診断テキストを明示操作でAndroidのクリップボードへコピーできる。生XMP、写真本体、画像データは含めない。
-- 類似ファイル名、同一サイズ、類似名と同一サイズの3種類を「重複候補」として表示する。
+- 診断テキストを明示操作でAndroidのクリップボードへコピーできる。ファイル名、Document URI、パス、vendor property値、生XMP、写真本体、画像データは含めず、Androidの機密クリップフラグを付ける。
+- 類似ファイル名、同一サイズ、類似名と同一サイズの3種類を「重複候補」として表示し、一覧内のFilterChipでカテゴリを切り替える。
+- Android標準BackとTopAppBarの戻る操作を同じ内部遷移へ接続し、「詳細→一覧→概要→Activity終了」の階層で戻る。Motion一覧のフィルターは診断画面から戻っても保持する。
 - 解析を手動更新・キャンセルし、進捗とスキップ件数を表示する。
 - 必要最小限の解析メタデータをアプリ内部のSQLiteへ保存し、次回起動時は保存結果を表示する。
 - Motion Photo一覧、圧縮候補一覧、重複候補グループ詳細で、ユーザーが写真を1件ずつ削除対象として選択する。
@@ -38,6 +39,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - `UNKNOWN` のMotion PhotoをMotion Photoと断定すること。
 - JPEG Extended XMPの分割データ結合、HEIC/AVIF内の別XMP item/boxの汎用探索。
 - Galaxy S25 Ultra固有形式を実ファイルの診断根拠なしに推測してMOTIONと判定すること。
+- 動画内の `moov` / `trak` / `vide` を検証してMotion Photoを確定すること。実装されるまでは`ftyp`だけで確定しない。
 
 個別ファイルのEXIF/XMPが壊れている、読み取り権限がない、形式が未対応などの場合は、そのファイルを `UNKNOWN` またはスキップとして扱い、可能な限り残りの解析を続行します。
 
@@ -58,7 +60,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 
 通常解析は `openFileDescriptor(..., "r", ...)` とメタデータqueryだけを使用し、SAF WRITE grantを使用しません。本番ソースには `createDocument`、`deleteDocument`、`renameDocument`、`moveDocument`、出力ストリーム、ファイルパスによる削除はありません。
 
-明示削除ではSAFの削除APIを使用しません。削除開始時に、選択中の写真、選択世代、トークンを不変スナップショットとして固定します。準備開始からOS確認結果が返るまで、Checkbox、選択解除、フォルダ変更、更新、削除対象に影響するフィルターをロックします。
+明示削除ではSAFの削除APIを使用しません。削除開始時に、選択中の写真、選択世代、トークンを不変スナップショットとして固定します。準備開始からOS確認結果が返るまで、Checkbox、選択解除、フォルダ変更、更新、削除対象に影響するフィルター、カード・グループ・診断への遷移、TopAppBar Back、Android標準Backをロックします。アプリ内確認を取り消す場合は、画面上の「キャンセル」を明示的に押します。OS確認画面でのBackはOS側のキャンセル結果として処理します。
 
 各Document URIについて、選択ツリー配下であること、document ID、URI、表示名、MIMEタイプ、サイズ、更新日時を現在のProviderへ照会します。さらに `MediaStore.getMediaUri()` で同じ実体のMediaStore URIへ変換し、個別のMediaStore行のID、volume、表示名、MIMEタイプ、サイズも照合します。アプリ内確認後、OS要求を作る直前に同じ全件確認をもう一度行います。1件でも消失・変更・取得不能・変換不能ならバッチ全体を中止し、部分的な削除要求や別方式へのフォールバックは行いません。
 
@@ -84,7 +86,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - `ACTION_SEND` / `ACTION_SEND_MULTIPLE` を使用しない。
 - ログへ写真名、URI、実パスを出力しない。
 
-Motion Photo診断画面の「診断テキストをコピー」をユーザーが押した場合だけ、Document URIを含む要約メタデータをAndroidのクリップボードへ保存します。画面上でその旨を明示し、共有Intentやネットワーク送信は行いません。
+Motion Photo診断画面の「診断テキストをコピー」をユーザーが押した場合だけ、個別写真を識別するファイル名、Document URI、パスとraw XMPを除いた要約メタデータをAndroidのクリップボードへ保存します。`ClipDescription.EXTRA_IS_SENSITIVE` を設定し、画面上でその旨を明示します。自動コピー、共有Intent、ネットワーク送信は行いません。
 
 ビルド時に、マージ済みManifestの権限・exported component allow-listと、本番ソースの写真変更・共有・MediaStore全件走査・ネットワークAPI禁止を検査します。
 
@@ -94,6 +96,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - 重複候補分類と大規模フィルタ・ソートはDefault dispatcherで実行する。
 - Coroutine cancellationとSAFの `CancellationSignal` を伝播する。
 - SQLite読込・保存では256件ごととtransaction commit直前にキャンセルを確認し、キャンセルされた保存transactionをrollbackする。
+- Motion Photo診断のJPEG segment探索と最大64 MiBの末尾chunk走査では定期的にキャンセルを確認し、診断画面を閉じるか別写真を開くと進行中Jobを破棄する。診断結果は永続キャッシュへ保存しない。
 - 画面は「概要 → グループ一覧 → 詳細」の段階構造とし、一覧は `LazyColumn` で表示する。
 - 巨大な重複候補グループは最初の200件だけを表示し、ユーザー操作で200件ずつ追加する。
 - 10,000件の巨大グループ、50,000件のキャッシュ読込、100,000件の重複分類を対象にしたJVMテストを含む。
@@ -110,6 +113,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## Release成果物
 
+- 現在のアプリ版は `versionName 1.5` / `versionCode 6`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -117,7 +121,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## 実機で確認すべき項目
 
-- Galaxy S25 Ultraの標準カメラで撮影したJPEG/HEIC Motion Photoが `MOTION` になること。
+- Galaxy S25 Ultraの標準カメラで撮影したJPEG/HEIC Motion Photoが、現行の安全な判定ではどの `UNKNOWN` 理由になるかを診断すること。動画track解析追加後にだけ `MOTION` となることを確認する。
 - 既知のMotion Photoで「診断情報を見る」を開き、ExifInterface XMPの有無、JPEG APP1 XMPとの差、namespace/property、Container項目、ftyp候補、最終理由を確認すること。
 - Motion Photoが0件のままでも、UNKNOWN件数と理由分類が表示され、根拠が未確認の写真を誤ってMOTIONにしないこと。
 - Motion Photoではない写真、編集後に動画部分が失われた写真、壊れた写真が誤って `MOTION` にならないこと。
@@ -135,6 +139,8 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - アプリ再起動直後の保存済み結果では削除選択が無効で、「更新」後だけ選択できること。
 - 選択後に写真を別アプリで変更・削除した場合、バッチ全体が中止されて再解析を求められること。
 - 削除準備中からOS結果が返るまで、選択・フォルダ・更新・関連フィルターを変更できないこと。
+- 通常時に、システムBack/横スワイプとTopAppBar Backが「重複詳細→重複一覧→概要」「Motion診断→Motion一覧→概要」と同じ順序で戻り、概要からだけActivityを終了すること。
+- 削除transaction中は、TopAppBar Back、システムBack/横スワイプ、カード、グループ、さらに表示、診断、診断コピーが無効であること。
 - アプリ内削除確認にファイル名と相対パスの一覧が表示され、OS確認へ渡る対象と一致すること。
 - 削除後も上書き・移動・リネーム・コピー・共有・外部送信が発生しないこと。
 
