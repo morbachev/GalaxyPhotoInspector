@@ -30,9 +30,24 @@ internal object SamsungMotionPhotoDetector {
             estimatedVideoStartOffset = video.offset,
             estimatedVideoLengthBytes = video.length,
         )
-        val confirmed = mimeType.equals("image/jpeg", ignoreCase = true) &&
-            jpeg.isJpeg && jpeg.scanComplete && jpeg.eoiOffset != null &&
-            sefTrailer.state == SamsungSefTrailerState.STRUCTURE_CONFIRMED &&
+        if (!mimeType.equals("image/jpeg", ignoreCase = true)) {
+            return MotionPhotoResult(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.UNSUPPORTED_MOTION_FORMAT,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.NOT_APPLICABLE,
+            )
+        }
+        if (!jpeg.isJpeg || !jpeg.scanComplete || jpeg.eoiOffset == null) {
+            return MotionPhotoResult(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.SCAN_INCOMPLETE,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.INDETERMINATE,
+            )
+        }
+
+        val confirmed = sefTrailer.state == SamsungSefTrailerState.STRUCTURE_CONFIRMED &&
             sefTrailer.seftPresent && sefTrailer.sefhPresent &&
             sefTrailer.entries.count { it.tagId == TAG_MOTION_DATA } == 1 &&
             sefTrailer.motionData.present &&
@@ -46,14 +61,43 @@ internal object SamsungMotionPhotoDetector {
                 status = MotionPhotoStatus.MOTION,
                 reason = MotionPhotoReason.SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED,
                 evidence = evidence,
+                outcome = MotionDetectionOutcome.POSITIVE,
                 estimatedStillBytes = video.offset,
                 estimatedMotionBytes = video.length,
             )
-        } else {
-            MotionPhotoResult(
-                status = MotionPhotoStatus.UNKNOWN,
-                reason = MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED,
+        } else when {
+            sefTrailer.state == SamsungSefTrailerState.NOT_PRESENT &&
+                jpeg.bytesAfterEoi == 0L -> MotionPhotoResult(
+                status = MotionPhotoStatus.NOT_MOTION,
+                reason = MotionPhotoReason.NO_SUPPORTED_MOTION_STRUCTURE,
                 evidence = evidence,
+                outcome = MotionDetectionOutcome.NEGATIVE,
+            )
+            sefTrailer.state == SamsungSefTrailerState.STRUCTURE_CONFIRMED &&
+                !sefTrailer.motionData.present && sefTrailer.issues.isEmpty() -> MotionPhotoResult(
+                status = MotionPhotoStatus.NOT_MOTION,
+                reason = MotionPhotoReason.NO_SUPPORTED_MOTION_STRUCTURE,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.NEGATIVE,
+            )
+            sefTrailer.state == SamsungSefTrailerState.MALFORMED ||
+                sefTrailer.state == SamsungSefTrailerState.READ_ERROR -> MotionPhotoResult(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.SEFT_STRUCTURE_INVALID,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.INDETERMINATE,
+            )
+            sefTrailer.motionData.present -> MotionPhotoResult(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.VIDEO_STRUCTURE_AMBIGUOUS,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.INDETERMINATE,
+            )
+            else -> MotionPhotoResult(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.VIDEO_STRUCTURE_AMBIGUOUS,
+                evidence = evidence,
+                outcome = MotionDetectionOutcome.INDETERMINATE,
             )
         }
     }
@@ -63,21 +107,44 @@ internal fun mergeMotionPhotoResults(
     standard: MotionPhotoResult,
     samsung: MotionPhotoResult,
 ): MotionPhotoResult {
-    if (standard.status == MotionPhotoStatus.NOT_MOTION &&
-        samsung.status == MotionPhotoStatus.MOTION
-    ) {
+    val results = listOf(standard, samsung)
+    val positive = results.firstOrNull { it.outcome == MotionDetectionOutcome.POSITIVE }
+    val explicitNegativeConflict = positive != null && results.any {
+        it.outcome == MotionDetectionOutcome.NEGATIVE &&
+            it.reason == MotionPhotoReason.MOTION_DISABLED
+    }
+    if (explicitNegativeConflict) {
         return MotionPhotoResult(
             status = MotionPhotoStatus.UNKNOWN,
             reason = MotionPhotoReason.DETECTOR_EVIDENCE_CONFLICT,
-            evidence = samsung.evidence,
+            evidence = requireNotNull(positive).evidence,
+            outcome = MotionDetectionOutcome.INDETERMINATE,
         )
     }
-    return when {
-        standard.status == MotionPhotoStatus.MOTION -> standard
-        samsung.status == MotionPhotoStatus.MOTION -> samsung
-        standard.status == MotionPhotoStatus.NOT_MOTION -> standard
-        else -> standard
+    if (positive != null) return positive
+    val indeterminate = results.firstOrNull {
+        it.outcome == MotionDetectionOutcome.INDETERMINATE
     }
+    if (indeterminate != null) return indeterminate
+    val negatives = results.filter { it.outcome == MotionDetectionOutcome.NEGATIVE }
+    if (negatives.isNotEmpty()) {
+        return MotionPhotoResult(
+            status = MotionPhotoStatus.NOT_MOTION,
+            reason = if (standard.reason == MotionPhotoReason.MOTION_DISABLED) {
+                MotionPhotoReason.MOTION_DISABLED
+            } else {
+                MotionPhotoReason.NO_MOTION_METADATA_OR_VIDEO
+            },
+            evidence = standard.evidence,
+            outcome = MotionDetectionOutcome.NEGATIVE,
+        )
+    }
+    return MotionPhotoResult(
+        status = MotionPhotoStatus.UNKNOWN,
+        reason = MotionPhotoReason.UNSUPPORTED_MOTION_FORMAT,
+        evidence = standard.evidence,
+        outcome = MotionDetectionOutcome.NOT_APPLICABLE,
+    )
 }
 
 private const val TAG_MOTION_DATA = 0x0a30

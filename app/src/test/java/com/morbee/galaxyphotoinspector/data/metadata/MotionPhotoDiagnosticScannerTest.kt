@@ -12,6 +12,37 @@ import org.junit.Test
 
 class MotionPhotoDiagnosticScannerTest {
     @Test
+    fun terminalJpegEnvelopeNeedsOnlySignatureAndLastMarker() {
+        val bytes = jpeg(segment(0xe0, ByteArray(8_192)))
+        val reader = EnvelopeCountingReader(bytes)
+
+        val result = MotionPhotoDiagnosticScanner.inspectTerminalJpegEnvelope(
+            reader = reader,
+            fileSize = bytes.size.toLong(),
+        )
+
+        assertTrue(result.isJpeg)
+        assertTrue(result.scanComplete)
+        assertEquals(0L, result.bytesAfterEoi)
+        assertEquals(2, reader.readCount)
+        assertEquals(5L, reader.bytesRead)
+    }
+
+    @Test
+    fun appendedJpegEnvelopeRequiresFullStructuralScan() {
+        val bytes = jpeg() + byteArrayOf(1, 2, 3)
+
+        val result = MotionPhotoDiagnosticScanner.inspectTerminalJpegEnvelope(
+            reader = ByteArrayReader(bytes),
+            fileSize = bytes.size.toLong(),
+        )
+
+        assertTrue(result.isJpeg)
+        assertFalse(result.scanComplete)
+        assertEquals("FULL_JPEG_SCAN_REQUIRED", result.issue)
+    }
+
+    @Test
     fun normalJpegSeparatesHeaderEntropyAndEoi() {
         val bytes = jpegWithEntropy(
             headerSegments = arrayOf(
@@ -374,6 +405,22 @@ private class ByteArrayReader(val bytes: ByteArray) : DiagnosticRandomAccessRead
         if (offset < 0L || offset >= bytes.size || byteCount <= 0) return null
         val start = offset.toInt()
         return bytes.copyOfRange(start, minOf(bytes.size, start + byteCount))
+    }
+}
+
+private class EnvelopeCountingReader(private val bytes: ByteArray) : DiagnosticRandomAccessReader {
+    var readCount = 0
+        private set
+    var bytesRead = 0L
+        private set
+
+    override fun readAt(offset: Long, byteCount: Int): ByteArray? {
+        readCount++
+        if (offset < 0L || offset >= bytes.size || byteCount <= 0) return null
+        val start = offset.toInt()
+        return bytes.copyOfRange(start, minOf(bytes.size, start + byteCount)).also {
+            bytesRead += it.size
+        }
     }
 }
 

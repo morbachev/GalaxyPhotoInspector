@@ -28,6 +28,48 @@ internal data class TailScanResult(
 
 /** Bounded, pure scanners. Callers supply random-access reads and cancellation checkpoints. */
 internal object MotionPhotoDiagnosticScanner {
+    /**
+     * Cheap production path for ordinary JPEGs. A terminal EOI proves there is no appended
+     * Motion payload; non-terminal files are delegated to the full bounded marker scanner.
+     */
+    fun inspectTerminalJpegEnvelope(
+        reader: DiagnosticRandomAccessReader,
+        fileSize: Long?,
+        checkpoint: () -> Unit = {},
+    ): JpegStructureEvidence {
+        checkpoint()
+        val size = fileSize?.takeIf { it >= MIN_TERMINAL_JPEG_BYTES }
+            ?: return JpegStructureEvidence(issue = "EMPTY_OR_UNKNOWN_SIZE")
+        val start = reader.readAt(0L, 3)
+            ?: return JpegStructureEvidence(issue = "JPEG_START_READ_FAILED")
+        val isJpeg = start.size == 3 && start[0] == 0xff.toByte() &&
+            start[1] == JPEG_START_OF_IMAGE.toByte() && start[2] == 0xff.toByte()
+        if (!isJpeg) {
+            return JpegStructureEvidence(
+                bytesScanned = start.size.toLong(),
+                issue = "JPEG_SOI_NOT_FOUND",
+            )
+        }
+        checkpoint()
+        val end = reader.readAt(size - 2L, 2)
+            ?: return JpegStructureEvidence(
+                isJpeg = true,
+                bytesScanned = start.size.toLong(),
+                issue = "JPEG_END_READ_FAILED",
+            )
+        val terminalEoi = end.size == 2 && end[0] == 0xff.toByte() &&
+            end[1] == JPEG_END_OF_IMAGE.toByte()
+        return JpegStructureEvidence(
+            isJpeg = true,
+            scanComplete = terminalEoi,
+            bytesScanned = (start.size + end.size).toLong(),
+            segmentCount = if (terminalEoi) 2 else 1,
+            eoiOffset = if (terminalEoi) size - 2L else null,
+            bytesAfterEoi = if (terminalEoi) 0L else null,
+            issue = if (terminalEoi) null else "FULL_JPEG_SCAN_REQUIRED",
+        )
+    }
+
     fun inspectJpegStructure(
         reader: DiagnosticRandomAccessReader,
         fileSize: Long?,
@@ -380,6 +422,8 @@ internal object MotionPhotoDiagnosticScanner {
         }
     }
 }
+
+private const val MIN_TERMINAL_JPEG_BYTES = 4L
 
 private class BufferedDiagnosticReader(
     private val source: DiagnosticRandomAccessReader,

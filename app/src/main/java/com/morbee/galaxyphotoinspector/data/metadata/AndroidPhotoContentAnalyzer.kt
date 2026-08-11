@@ -69,17 +69,27 @@ class AndroidPhotoContentAnalyzer(
                     jpegEoiOffset = null,
                     checkpoint = ::checkpoint,
                 )
-                val samsungResult = if (
-                    preliminarySef.motionData.present &&
-                    preliminarySef.motionData.video.videoTrackConfirmed
-                ) {
-                    val jpeg = MotionPhotoDiagnosticScanner.inspectJpegStructure(
-                        reader = DiagnosticRandomAccessReader { offset, count ->
-                            readAt(parcelFileDescriptor.fileDescriptor, offset, count)
-                        },
-                        fileSize = actualSize,
-                        checkpoint = ::checkpoint,
-                    ).evidence
+                val samsungResult = if (photo.mimeType.equals("image/jpeg", ignoreCase = true)) {
+                    val reader = DiagnosticRandomAccessReader { offset, count ->
+                        readAt(parcelFileDescriptor.fileDescriptor, offset, count)
+                    }
+                    val terminalEnvelope =
+                        MotionPhotoDiagnosticScanner.inspectTerminalJpegEnvelope(
+                            reader = reader,
+                            fileSize = actualSize,
+                            checkpoint = ::checkpoint,
+                        )
+                    val jpeg = if (
+                        terminalEnvelope.scanComplete && !preliminarySef.seftPresent
+                    ) {
+                        terminalEnvelope
+                    } else {
+                        MotionPhotoDiagnosticScanner.inspectJpegStructure(
+                            reader = reader,
+                            fileSize = actualSize,
+                            checkpoint = ::checkpoint,
+                        ).evidence
+                    }
                     val verifiedSef = SamsungSefTrailerParser.parse(
                         reader = DiagnosticRandomAccessReader { offset, count ->
                             readAt(parcelFileDescriptor.fileDescriptor, offset, count)

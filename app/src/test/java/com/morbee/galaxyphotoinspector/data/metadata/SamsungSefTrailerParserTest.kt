@@ -141,7 +141,11 @@ class SamsungSefTrailerParserTest {
             sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo(handler = "soun")))
         )
 
-        listOf(seftOnly, noTrack, audioOnly).forEach { evidence ->
+        assertEquals(
+            MotionPhotoStatus.NOT_MOTION,
+            SamsungMotionPhotoDetector.detect("image/jpeg", completeJpeg(), seftOnly).status,
+        )
+        listOf(noTrack, audioOnly).forEach { evidence ->
             assertEquals(
                 MotionPhotoStatus.UNKNOWN,
                 SamsungMotionPhotoDetector.detect("image/jpeg", completeJpeg(), evidence).status,
@@ -386,4 +390,5 @@ private fun completeJpeg() = JpegStructureEvidence(
     isJpeg = true,
     scanComplete = true,
     eoiOffset = JPEG_EOI_OFFSET,
+    bytesAfterEoi = 0L,
 )

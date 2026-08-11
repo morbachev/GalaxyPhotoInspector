@@ -22,9 +22,17 @@ internal data class MotionPhotoResult(
     val status: MotionPhotoStatus,
     val reason: MotionPhotoReason,
     val evidence: MotionPhotoEvidence,
+    val outcome: MotionDetectionOutcome,
     val estimatedStillBytes: Long? = null,
     val estimatedMotionBytes: Long? = null,
 )
+
+internal enum class MotionDetectionOutcome {
+    POSITIVE,
+    NEGATIVE,
+    INDETERMINATE,
+    NOT_APPLICABLE,
+}
 
 private data class MotionPhotoLayout(
     val primaryMime: String,
@@ -233,42 +241,53 @@ internal object MotionPhotoDetector {
         var evidence = parsed.evidence.copy(primaryFormat = fileMimeType.toPrimaryFormat())
         when (val metadata = parsed.metadata) {
             XmpMotionMetadata.Absent -> return result(
-                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoStatus.NOT_MOTION,
                 MotionPhotoReason.XMP_NOT_FOUND,
                 evidence,
+                MotionDetectionOutcome.NEGATIVE,
             )
             XmpMotionMetadata.Disabled -> return result(
                 MotionPhotoStatus.NOT_MOTION,
                 MotionPhotoReason.MOTION_DISABLED,
                 evidence,
+                MotionDetectionOutcome.NEGATIVE,
             )
             XmpMotionMetadata.NoMotionMetadata -> return result(
-                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoStatus.NOT_MOTION,
                 MotionPhotoReason.MOTION_METADATA_NOT_PRESENT,
                 evidence,
+                MotionDetectionOutcome.NEGATIVE,
             )
             XmpMotionMetadata.LegacyOnly -> return result(
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.LEGACY_METADATA_ONLY,
                 evidence,
+                MotionDetectionOutcome.INDETERMINATE,
             )
             is XmpMotionMetadata.Invalid -> return result(
                 MotionPhotoStatus.UNKNOWN,
                 metadata.reason,
                 evidence,
+                MotionDetectionOutcome.INDETERMINATE,
             )
             is XmpMotionMetadata.Candidate -> Unit
         }
 
         val layout = parsed.metadata.layout
         if (fileMimeType != layout.primaryMime) {
-            return result(MotionPhotoStatus.UNKNOWN, MotionPhotoReason.MIME_MISMATCH, evidence)
+            return result(
+                MotionPhotoStatus.UNKNOWN,
+                MotionPhotoReason.MIME_MISMATCH,
+                evidence,
+                MotionDetectionOutcome.INDETERMINATE,
+            )
         }
         val fileSize = fileSizeBytes?.takeIf { it > 0L }
             ?: return result(
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.FILE_SIZE_UNAVAILABLE,
                 evidence,
+                MotionDetectionOutcome.INDETERMINATE,
             )
         val motionBytes = layout.motionLengthBytes
         if (motionBytes < MIN_VIDEO_BYTES || motionBytes >= fileSize) {
@@ -276,6 +295,7 @@ internal object MotionPhotoDetector {
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.VIDEO_LENGTH_INVALID,
                 evidence.copy(estimatedVideoLengthBytes = motionBytes),
+                MotionDetectionOutcome.INDETERMINATE,
             )
         }
         val videoStart = fileSize - motionBytes
@@ -312,6 +332,7 @@ internal object MotionPhotoDetector {
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.PRIMARY_STRUCTURE_UNCONFIRMED,
                 evidence,
+                MotionDetectionOutcome.INDETERMINATE,
             )
         }
 
@@ -331,6 +352,7 @@ internal object MotionPhotoDetector {
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED,
                 evidence,
+                MotionDetectionOutcome.INDETERMINATE,
             )
         }
         if (!videoVerification.structureValid || !videoVerification.videoTrackConfirmed) {
@@ -338,12 +360,14 @@ internal object MotionPhotoDetector {
                 status = MotionPhotoStatus.UNKNOWN,
                 reason = MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED,
                 evidence = evidence,
+                outcome = MotionDetectionOutcome.INDETERMINATE,
             )
         }
         return MotionPhotoResult(
             status = MotionPhotoStatus.MOTION,
             reason = MotionPhotoReason.CONFIRMED_FORMAT_1,
             evidence = evidence,
+            outcome = MotionDetectionOutcome.POSITIVE,
             estimatedStillBytes = videoStart,
             estimatedMotionBytes = motionBytes,
         )
@@ -353,7 +377,8 @@ internal object MotionPhotoDetector {
         status: MotionPhotoStatus,
         reason: MotionPhotoReason,
         evidence: MotionPhotoEvidence,
-    ) = MotionPhotoResult(status, reason, evidence)
+        outcome: MotionDetectionOutcome,
+    ) = MotionPhotoResult(status, reason, evidence, outcome)
 
     private fun hasJpegStart(readAt: (Long, Int) -> ByteArray?): Boolean {
         val bytes = readAt(0L, JPEG_SIGNATURE_BYTES) ?: return false

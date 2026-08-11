@@ -30,7 +30,7 @@ class SamsungMotionPhotoInvestigatorTest {
             )
         )
 
-        assertUnknown(result.result, result.reason)
+        assertOrdinary(result.result, result.reason)
     }
 
     @Test
@@ -61,7 +61,7 @@ class SamsungMotionPhotoInvestigatorTest {
 
         val result = investigate(related = related)
 
-        assertUnknown(result.result, result.reason)
+        assertOrdinary(result.result, result.reason)
     }
 
     @Test
@@ -75,7 +75,7 @@ class SamsungMotionPhotoInvestigatorTest {
             exifModel = "synthetic Galaxy",
         )
 
-        assertUnknown(result.result, result.reason)
+        assertOrdinary(result.result, result.reason)
     }
 
     @Test
@@ -93,7 +93,7 @@ class SamsungMotionPhotoInvestigatorTest {
 
         val result = investigate(provider = provider)
 
-        assertUnknown(result.result, result.reason)
+        assertOrdinary(result.result, result.reason)
     }
 
     @Test
@@ -141,6 +141,14 @@ class SamsungMotionPhotoInvestigatorTest {
         exifMake = null,
         exifModel = null,
     )
+
+    private fun assertOrdinary(
+        status: MotionPhotoStatus,
+        reason: SamsungInvestigationReason,
+    ) {
+        assertEquals(MotionPhotoStatus.NOT_MOTION, status)
+        assertEquals(SamsungInvestigationReason.SEF_TRAILER_NOT_PRESENT, reason)
+    }
 
     private fun assertUnknown(
         status: MotionPhotoStatus,

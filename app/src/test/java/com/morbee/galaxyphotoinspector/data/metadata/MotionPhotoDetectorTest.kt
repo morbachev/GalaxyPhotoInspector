@@ -55,8 +55,9 @@ class MotionPhotoDetectorTest {
             error("Wrong namespace must not trigger a file-body probe")
         }
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
         assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
+        assertEquals(MotionDetectionOutcome.NEGATIVE, result.outcome)
     }
 
     @Test
@@ -231,25 +232,27 @@ class MotionPhotoDetectorTest {
     }
 
     @Test
-    fun imageWithoutMotionMetadataIsUnknownBecauseOtherLocationsAreNotExcluded() {
+    fun imageWithoutMotionMetadataIsNegativeForTheStandardDetector() {
         val xmp = xmpDocument(descriptionAttributes = "", directory = "")
 
         val result = MotionPhotoDetector.detect(xmp, "image/jpeg", FILE_SIZE) { _, _ ->
             error("No motion metadata must not trigger a file-body probe")
         }
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
         assertEquals(MotionPhotoReason.MOTION_METADATA_NOT_PRESENT, result.reason)
+        assertEquals(MotionDetectionOutcome.NEGATIVE, result.outcome)
     }
 
     @Test
-    fun absentXmpIsUnknownAndDoesNotProbeFileBody() {
+    fun absentXmpIsNegativeForTheStandardDetectorAndDoesNotProbeFileBody() {
         val result = MotionPhotoDetector.detect(null, "image/jpeg", FILE_SIZE) { _, _ ->
             error("Absent XMP must not trigger a file-body probe")
         }
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
+        assertEquals(MotionPhotoStatus.NOT_MOTION, result.status)
         assertEquals(MotionPhotoReason.XMP_NOT_FOUND, result.reason)
+        assertEquals(MotionDetectionOutcome.NEGATIVE, result.outcome)
         assertEquals(false, result.evidence.xmpPresent)
     }
 

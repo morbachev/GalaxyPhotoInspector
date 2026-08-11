@@ -65,7 +65,7 @@
     <string name="motion_part_summary">Motion部分の推定合計: %1$s</string>
     <string name="motion_status">Motion判定</string>
     <string name="motion_status_motion">MOTION</string>
-    <string name="motion_status_not_motion">NOT MOTION</string>
+    <string name="motion_status_not_motion">通常写真（NOT_MOTION）</string>
     <string name="compression_candidate_title">大容量写真の圧縮候補</string>
     <string name="compression_candidate_warning">端末情報は欠落・編集される場合があるため、圧縮候補とだけ表示します。</string>
     <string name="compression_candidate_explanation">現在端末以外またはEXIF端末情報なしの大容量画像です。ファイルサイズ降順で表示します。</string>
@@ -118,7 +118,7 @@
     <string name="group_count">%,dグループ</string>
     <string name="candidate_capacity">候補の総容量: %1$s</string>
     <string name="motion_unknown_count">UNKNOWN: %,d件</string>
-    <string name="motion_not_motion_count">NOT_MOTION: %,d件</string>
+    <string name="motion_not_motion_count">通常写真（NOT_MOTION）: %,d件</string>
     <string name="motion_estimated_video_capacity">推定動画容量: %1$s</string>
     <string name="duplicate_overview_title">重複候補</string>
     <string name="duplicate_filename_count">類似ファイル名: %,dグループ</string>
@@ -191,6 +191,12 @@
     <string name="reason_confirmed_format_1">公開Motion Photo Format 1.0の構造を確認</string>
     <string name="reason_samsung_seft_motion_confirmed">Samsung SEFTと動画trackの構造を確認</string>
     <string name="reason_detector_evidence_conflict">標準形式とSamsung形式の判定証拠が矛盾</string>
+    <string name="reason_no_motion_metadata_or_video">対応するMotion metadata・動画構造なし</string>
+    <string name="reason_no_supported_motion_structure">対応するMotion Photo構造なし</string>
+    <string name="reason_seft_structure_invalid">Samsung SEFT構造が不正または読取不能</string>
+    <string name="reason_video_structure_ambiguous">動画候補はあるが構造を確認できない</string>
+    <string name="reason_scan_incomplete">ファイル構造の走査を完了できない</string>
+    <string name="reason_unsupported_motion_format">Motion Photo判定の未対応形式</string>
     <string name="reason_xmp_not_found">XMPなし</string>
     <string name="reason_xmp_invalid_size">XMPサイズ不正</string>
     <string name="reason_xmp_parse_error">XMP解析エラー</string>
