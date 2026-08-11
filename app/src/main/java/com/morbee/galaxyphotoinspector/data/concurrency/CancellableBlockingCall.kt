@@ -1,5 +1,6 @@
 package com.morbee.galaxyphotoinspector.data.concurrency
 
+import android.os.CancellationSignal
 import java.util.concurrent.Executor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -34,4 +35,20 @@ internal suspend fun <T> executeCancellableBlocking(
     } catch (throwable: Throwable) {
         continuation.resumeWith(Result.failure(throwable))
     }
+}
+
+/** Bridges coroutine cancellation to Android's signal at cancellation request time. */
+internal suspend fun <T> executeCancellableContentResolverCall(
+    executor: Executor,
+    block: (signal: CancellationSignal, isCancelled: () -> Boolean) -> T,
+): T {
+    val signal = CancellationSignal()
+    return executeCancellableBlocking(
+        call = object : CancellableBlockingCall<T> {
+            override fun execute(isCancelled: () -> Boolean): T = block(signal, isCancelled)
+
+            override fun cancel() = signal.cancel()
+        },
+        executor = executor,
+    )
 }

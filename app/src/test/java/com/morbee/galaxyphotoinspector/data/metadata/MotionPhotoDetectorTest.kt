@@ -9,18 +9,18 @@ import org.junit.Test
 
 class MotionPhotoDetectorTest {
     @Test
-    fun metadataAndFtypWithoutTrackParsingRemainUnknown() {
+    fun formatOneMetadataAndBoundedVideoTrackAreMotion() {
         val result = detectJpeg(currentXmp(videoLength = VIDEO_LENGTH))
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
-        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, result.reason)
-        assertNull(result.estimatedStillBytes)
-        assertNull(result.estimatedMotionBytes)
+        assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(MotionPhotoReason.CONFIRMED_FORMAT_1, result.reason)
+        assertEquals(VIDEO_START, result.estimatedStillBytes)
+        assertEquals(VIDEO_LENGTH, result.estimatedMotionBytes)
         assertEquals("1", result.evidence.motionPhotoValue)
         assertEquals("1", result.evidence.motionPhotoVersion)
         assertEquals(VIDEO_START, result.evidence.estimatedVideoStartOffset)
         assertEquals(true, result.evidence.videoIsobmffConfirmed)
-        assertNull(result.evidence.videoTrackConfirmed)
+        assertEquals(true, result.evidence.videoTrackConfirmed)
         assertEquals(2, result.evidence.containerItems.size)
         assertTrue(result.evidence.namespaces.contains(CAMERA_NS))
     }
@@ -154,8 +154,8 @@ class MotionPhotoDetectorTest {
         val valid = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 8)
         val wrongSize = detectIsoBmffImage(xmp, "image/heic", mpvdSize = VIDEO_LENGTH + 7)
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, valid.status)
-        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, valid.reason)
+        assertEquals(MotionPhotoStatus.MOTION, valid.status)
+        assertEquals(MotionPhotoReason.CONFIRMED_FORMAT_1, valid.reason)
         assertEquals(MotionPhotoStatus.UNKNOWN, wrongSize.status)
     }
 
@@ -165,8 +165,8 @@ class MotionPhotoDetectorTest {
 
         val result = detectIsoBmffImage(xmp, "image/avif", mpvdSize = VIDEO_LENGTH + 8)
 
-        assertEquals(MotionPhotoStatus.UNKNOWN, result.status)
-        assertEquals(MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED, result.reason)
+        assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(MotionPhotoReason.CONFIRMED_FORMAT_1, result.reason)
     }
 
     @Test
@@ -196,6 +196,38 @@ class MotionPhotoDetectorTest {
         assertEquals(MotionPhotoReason.XMP_PARSE_ERROR, malformedResult.reason)
         assertEquals(MotionPhotoStatus.UNKNOWN, entityResult.status)
         assertEquals(MotionPhotoReason.XMP_PARSE_ERROR, entityResult.reason)
+    }
+
+    @Test
+    fun galaxyLikeXpacketAndApp1IdentifierParseWithoutWeakeningXmlSecurity() {
+        val packet = byteArrayOf(0, 0x20) +
+            "<?xpacket begin=\"\ufeff\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n".encodeToByteArray() +
+            currentXmp(VIDEO_LENGTH) +
+            "\n<?xpacket end=\"w\"?>\u0000\u0000".encodeToByteArray()
+        val identifier = "http://ns.adobe.com/xap/1.0/\u0000".encodeToByteArray()
+
+        val pureResult = detectJpeg(packet)
+        val app1Result = detectJpeg(identifier + packet)
+
+        assertEquals(MotionPhotoStatus.MOTION, pureResult.status)
+        assertEquals("1", pureResult.evidence.motionPhotoValue)
+        assertEquals(2, pureResult.evidence.containerItems.size)
+        assertEquals(MotionPhotoStatus.MOTION, app1Result.status)
+    }
+
+    @Test
+    fun directRdfListItemAttributesAreAccepted() {
+        val directItems = """
+            <rdf:li rdf:parseType="Resource" Item:Mime="image/jpeg"
+                Item:Semantic="Primary" Item:Length="0" />
+            <rdf:li rdf:parseType="Resource" Item:Mime="video/mp4"
+                Item:Semantic="MotionPhoto" Item:Length="$VIDEO_LENGTH" />
+        """.trimIndent()
+
+        val result = detectJpeg(currentXmp(VIDEO_LENGTH, itemXml = directItems))
+
+        assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(2, result.evidence.containerItems.size)
     }
 
     @Test
@@ -237,12 +269,12 @@ class MotionPhotoDetectorTest {
         xmp = xmp,
         fileMimeType = "image/jpeg",
         fileSizeBytes = FILE_SIZE,
-        readAt = { offset, _ ->
-            when (offset) {
-                0L -> jpegSignature()
-                VIDEO_START -> isoBmffFileTypeBox()
-                else -> null
+        readAt = { offset, count ->
+            val file = ByteArray(FILE_SIZE.toInt()).also { bytes ->
+                jpegSignature().copyInto(bytes)
+                validVideo(VIDEO_LENGTH.toInt()).copyInto(bytes, VIDEO_START.toInt())
             }
+            file.readRange(offset, count)
         },
     )
 
@@ -254,13 +286,13 @@ class MotionPhotoDetectorTest {
         xmp = xmp,
         fileMimeType = mime,
         fileSizeBytes = FILE_SIZE,
-        readAt = { offset, _ ->
-            when (offset) {
-                0L -> isoBmffFileTypeBox()
-                VIDEO_START - 8 -> boxHeader(mpvdSize, "mpvd")
-                VIDEO_START -> isoBmffFileTypeBox()
-                else -> null
+        readAt = { offset, count ->
+            val file = ByteArray(FILE_SIZE.toInt()).also { bytes ->
+                isoBmffFileTypeBox().copyInto(bytes)
+                boxHeader(mpvdSize, "mpvd").copyInto(bytes, (VIDEO_START - 8).toInt())
+                validVideo(VIDEO_LENGTH.toInt()).copyInto(bytes, VIDEO_START.toInt())
             }
+            file.readRange(offset, count)
         },
     )
 
@@ -336,3 +368,19 @@ private fun boxHeader(size: Long, type: String) = byteArrayOf(
     type[2].code.toByte(),
     type[3].code.toByte(),
 )
+
+private fun validVideo(totalBytes: Int): ByteArray {
+    val hdlr = testBox("hdlr", ByteArray(8) + "vide".encodeToByteArray())
+    val moov = testBox("moov", testBox("trak", testBox("mdia", hdlr)))
+    val ftyp = isoBmffFileTypeBox()
+    val mdatPayload = ByteArray(totalBytes - ftyp.size - moov.size - 8)
+    return ftyp + moov + testBox("mdat", mdatPayload)
+}
+
+private fun testBox(type: String, payload: ByteArray): ByteArray =
+    boxHeader((8 + payload.size).toLong(), type) + payload
+
+private fun ByteArray.readRange(offset: Long, count: Int): ByteArray? {
+    if (offset < 0L || count < 0 || offset >= size) return null
+    return copyOfRange(offset.toInt(), minOf(size, offset.toInt() + count))
+}

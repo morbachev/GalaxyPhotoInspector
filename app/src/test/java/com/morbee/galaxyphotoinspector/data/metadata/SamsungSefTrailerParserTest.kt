@@ -2,6 +2,9 @@ package com.morbee.galaxyphotoinspector.data.metadata
 
 import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataFormat
 import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerState
+import com.morbee.galaxyphotoinspector.domain.model.JpegStructureEvidence
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,17 +100,53 @@ class SamsungSefTrailerParserTest {
         assertTrue(result.motionData.video.ftypPresent)
         assertTrue(result.motionData.video.moovPresent)
         assertTrue(result.motionData.video.mdatPresent)
-        assertEquals("ISOBMFF_FTYP_MOOV_MDAT", result.motionData.video.signature)
+        assertEquals("ISOBMFF_VIDEO_TRACK_CONFIRMED", result.motionData.video.signature)
+        assertTrue(result.motionData.video.videoTrackConfirmed)
     }
 
     @Test
     fun rawEmbeddedVideoIsRecognizedOnlyWithStructuralBoxes() {
-        val result = parse(
-            sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo()))
-        )
+        val bytes = sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo()))
+        val result = parse(bytes)
 
         assertEquals(SamsungMotionDataFormat.EMBEDDED_VIDEO, result.motionData.format)
         assertTrue(result.motionData.video.boundsValid)
+        assertEquals(
+            result.directoryOffset,
+            result.motionData.payloadOffset!! + result.motionData.payloadLength!!,
+        )
+    }
+
+    @Test
+    fun strictSamsungDetectorPromotesValidVideoWithoutOptionalEntries() {
+        val parsed = parse(sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo())))
+
+        val result = SamsungMotionPhotoDetector.detect("image/jpeg", completeJpeg(), parsed)
+
+        assertEquals(MotionPhotoStatus.MOTION, result.status)
+        assertEquals(MotionPhotoReason.SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED, result.reason)
+        assertEquals(parsed.motionData.video.offset, result.estimatedStillBytes)
+        assertEquals(parsed.motionData.video.length, result.estimatedMotionBytes)
+        assertFalse(parsed.motionVersion.present)
+        assertFalse(parsed.photoEditor.present)
+    }
+
+    @Test
+    fun strictSamsungDetectorRejectsMissingOrNonVideoTrack() {
+        val seftOnly = parse(sefFile())
+        val noTrack = parse(
+            sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo(handler = null)))
+        )
+        val audioOnly = parse(
+            sefFile(Entry(0x0a30, "MotionPhoto_Data", syntheticVideo(handler = "soun")))
+        )
+
+        listOf(seftOnly, noTrack, audioOnly).forEach { evidence ->
+            assertEquals(
+                MotionPhotoStatus.UNKNOWN,
+                SamsungMotionPhotoDetector.detect("image/jpeg", completeJpeg(), evidence).status,
+            )
+        }
     }
 
     @Test
@@ -291,8 +330,14 @@ private fun sefFile(vararg entries: Entry, preRecordBytes: ByteArray = byteArray
     return data + directory + footer
 }
 
-private fun syntheticVideo(): ByteArray =
-    box("ftyp", "mp42isom".encodeToByteArray()) + box("moov") + box("mdat")
+private fun syntheticVideo(handler: String? = "vide"): ByteArray {
+    val mdiaPayload = handler?.let {
+        box("hdlr", ByteArray(8) + it.encodeToByteArray())
+    } ?: byteArrayOf()
+    return box("ftyp", "mp42isom".encodeToByteArray()) +
+        box("moov", box("trak", box("mdia", mdiaPayload))) +
+        box("mdat")
+}
 
 private fun box(type: String, payload: ByteArray = byteArrayOf()): ByteArray =
     be32((8 + payload.size).toLong()) + type.encodeToByteArray() + payload
@@ -336,3 +381,9 @@ private val JPEG_PREFIX = byteArrayOf(
     0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte(),
 )
 private const val JPEG_EOI_OFFSET = 2L
+
+private fun completeJpeg() = JpegStructureEvidence(
+    isJpeg = true,
+    scanComplete = true,
+    eoiOffset = JPEG_EOI_OFFSET,
+)

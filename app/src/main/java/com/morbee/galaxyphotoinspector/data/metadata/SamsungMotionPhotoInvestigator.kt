@@ -14,7 +14,7 @@ import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerState
 
 /**
  * Samsung/Galaxy investigation is deliberately separate from the standard Format 1 detector.
- * It only summarizes observed evidence and can never promote a file to MOTION.
+ * It summarizes observed evidence and delegates production status to the strict binary detector.
  */
 internal object SamsungMotionPhotoInvestigator {
     fun investigate(
@@ -85,8 +85,10 @@ internal object SamsungMotionPhotoInvestigator {
         if (sefTrailer.motionVersion.present) observations += "MOTION_VERSION_ENTRY_PRESENT"
 
         val video = sefTrailer.motionData.video
+        val productionResult = SamsungMotionPhotoDetector.detect(mimeType, jpeg, sefTrailer)
         val level = when {
-            video.boundsValid && video.ftypPresent && video.moovPresent && video.mdatPresent ->
+            video.boundsValid && video.ftypPresent && video.moovPresent && video.mdatPresent &&
+                video.videoTrackConfirmed ->
                 SamsungEvidenceLevel.VIDEO_STRUCTURE_CONFIRMED
             video.boundsValid && sefTrailer.motionData.present ->
                 SamsungEvidenceLevel.VIDEO_REFERENCE_CONFIRMED
@@ -98,6 +100,8 @@ internal object SamsungMotionPhotoInvestigator {
             else -> SamsungEvidenceLevel.NONE
         }
         val reason = when {
+            productionResult.status == MotionPhotoStatus.MOTION ->
+                SamsungInvestigationReason.SAMSUNG_MOTION_VIDEO_CONFIRMED
             sefTrailer.state == SamsungSefTrailerState.MALFORMED ->
                 SamsungInvestigationReason.SEF_TRAILER_MALFORMED
             sefTrailer.state == SamsungSefTrailerState.READ_ERROR ->
@@ -115,7 +119,7 @@ internal object SamsungMotionPhotoInvestigator {
             else -> SamsungInvestigationReason.SAMSUNG_FORMAT_NOT_YET_IDENTIFIED
         }
         return SamsungMotionInvestigation(
-            result = MotionPhotoStatus.UNKNOWN,
+            result = productionResult.status,
             reason = reason,
             evidenceLevel = level,
             observations = observations.take(MAX_SAMSUNG_OBSERVATIONS),

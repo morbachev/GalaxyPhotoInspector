@@ -189,6 +189,8 @@
     <string name="confirmed">確認済み</string>
     <string name="not_confirmed">未確認</string>
     <string name="reason_confirmed_format_1">公開Motion Photo Format 1.0の構造を確認</string>
+    <string name="reason_samsung_seft_motion_confirmed">Samsung SEFTと動画trackの構造を確認</string>
+    <string name="reason_detector_evidence_conflict">標準形式とSamsung形式の判定証拠が矛盾</string>
     <string name="reason_xmp_not_found">XMPなし</string>
     <string name="reason_xmp_invalid_size">XMPサイズ不正</string>
     <string name="reason_xmp_parse_error">XMP解析エラー</string>

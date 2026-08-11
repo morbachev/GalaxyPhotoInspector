@@ -151,6 +151,12 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     exifModel = exifModel,
                     sefTrailer = sefTrailer,
                 )
+                val samsungResult = SamsungMotionPhotoDetector.detect(
+                    mimeType = actualMimeType,
+                    jpeg = jpegScan.evidence,
+                    sefTrailer = sefTrailer,
+                )
+                val mergedResult = mergeMotionPhotoResults(standardResult, samsungResult)
                 checkpoint()
 
                 MotionPhotoDiagnostic(
@@ -190,9 +196,9 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                             )
                         }
                     },
-                    currentStatus = standardResult.status,
-                    currentReason = standardResult.reason,
-                    currentEvidence = standardResult.evidence,
+                    currentStatus = mergedResult.status,
+                    currentReason = mergedResult.reason,
+                    currentEvidence = mergedResult.evidence,
                     alternateJpegApp1Status = alternateResult?.status,
                     alternateJpegApp1Reason = alternateResult?.reason,
                     alternateJpegApp1Evidence = alternateResult?.evidence,

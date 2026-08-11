@@ -2876,6 +2876,10 @@ private fun MotionPhotoStatus.displayName(): String = when (this) {
 @Composable
 private fun MotionPhotoReason.displayName(): String = when (this) {
     MotionPhotoReason.CONFIRMED_FORMAT_1 -> stringResource(R.string.reason_confirmed_format_1)
+    MotionPhotoReason.SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED ->
+        stringResource(R.string.reason_samsung_seft_motion_confirmed)
+    MotionPhotoReason.DETECTOR_EVIDENCE_CONFLICT ->
+        stringResource(R.string.reason_detector_evidence_conflict)
     MotionPhotoReason.XMP_NOT_FOUND -> stringResource(R.string.reason_xmp_not_found)
     MotionPhotoReason.XMP_INVALID_SIZE -> stringResource(R.string.reason_xmp_invalid_size)
     MotionPhotoReason.XMP_PARSE_ERROR -> stringResource(R.string.reason_xmp_parse_error)

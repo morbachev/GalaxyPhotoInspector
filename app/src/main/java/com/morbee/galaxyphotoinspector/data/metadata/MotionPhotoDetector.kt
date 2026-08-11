@@ -61,7 +61,11 @@ private object MotionPhotoXmpParser {
                 initialEvidence,
             )
         }
-        if (containsForbiddenXmlDeclaration(xmp)) {
+        val xmlPacket = normalizeXmpPacket(xmp) ?: return ParsedXmp(
+            XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_PARSE_ERROR),
+            initialEvidence,
+        )
+        if (containsForbiddenXmlDeclaration(xmlPacket)) {
             return ParsedXmp(
                 XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_PARSE_ERROR),
                 initialEvidence,
@@ -75,7 +79,7 @@ private object MotionPhotoXmpParser {
                     setErrorHandler(ThrowingXmlErrorHandler)
                     setEntityResolver(RejectingEntityResolver)
                 }
-                .parse(ByteArrayInputStream(xmp))
+                .parse(ByteArrayInputStream(xmlPacket))
         } catch (_: Exception) {
             return ParsedXmp(
                 XmpMotionMetadata.Invalid(MotionPhotoReason.XMP_PARSE_ERROR),
@@ -143,11 +147,13 @@ private object MotionPhotoXmpParser {
 
         val items = listItems.map { listItem ->
             if (listItem.getAttributeNS(RDF_NAMESPACE, "parseType") != "Resource") return null
-            val itemElement = listItem.directChildElements().singleOrNull() ?: return null
-            if (itemElement.namespaceURI != CONTAINER_NAMESPACE || itemElement.localName != "Item") {
-                return null
-            }
-            itemElement.toContainerItem() ?: return null
+            val children = listItem.directChildElements()
+            when {
+                children.size == 1 && children.single().namespaceURI == CONTAINER_NAMESPACE &&
+                    children.single().localName == "Item" -> children.single().toContainerItem()
+                children.isEmpty() -> listItem.toContainerItem()
+                else -> null
+            } ?: return null
         }
 
         if (items.first().semantic != "Primary") return null
@@ -307,20 +313,36 @@ internal object MotionPhotoDetector {
             )
         }
 
-        val videoConfirmed = hasIsoBmffFileTypeAt(videoStart, motionBytes, readAt)
-        evidence = evidence.copy(videoIsobmffConfirmed = videoConfirmed)
-        if (!videoConfirmed) {
+        val videoVerification = BoundedIsobmffVideoVerifier.verify(
+            reader = DiagnosticRandomAccessReader(readAt),
+            offset = videoStart,
+            length = motionBytes,
+        )
+        evidence = evidence.copy(
+            videoIsobmffConfirmed = videoVerification.ftypPresent &&
+                videoVerification.moovPresent && videoVerification.mdatPresent,
+            videoTrackConfirmed = videoVerification.videoTrackConfirmed,
+        )
+        if (!videoVerification.ftypPresent) {
             return result(
                 MotionPhotoStatus.UNKNOWN,
                 MotionPhotoReason.VIDEO_ISOBMFF_UNCONFIRMED,
                 evidence,
             )
         }
-
-        return result(
-            status = MotionPhotoStatus.UNKNOWN,
-            reason = MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED,
-            evidence = evidence.copy(videoTrackConfirmed = null),
+        if (!videoVerification.structureValid || !videoVerification.videoTrackConfirmed) {
+            return result(
+                status = MotionPhotoStatus.UNKNOWN,
+                reason = MotionPhotoReason.VIDEO_TRACK_UNCONFIRMED,
+                evidence = evidence,
+            )
+        }
+        return MotionPhotoResult(
+            status = MotionPhotoStatus.MOTION,
+            reason = MotionPhotoReason.CONFIRMED_FORMAT_1,
+            evidence = evidence,
+            estimatedStillBytes = videoStart,
+            estimatedMotionBytes = motionBytes,
         )
     }
 
@@ -444,10 +466,13 @@ private fun Document.relevantMotionProperties(): List<String> {
     return properties.take(MAX_DIAGNOSTIC_ENTRIES)
 }
 
-private fun Document.containerItemEvidence(): List<MotionContainerItemInfo> =
-    elements(CONTAINER_NAMESPACE, "Item")
-        .take(MAX_CONTAINER_ITEMS)
-        .map { element ->
+private fun Document.containerItemEvidence(): List<MotionContainerItemInfo> {
+    val nestedItems = elements(CONTAINER_NAMESPACE, "Item")
+    val directItems = elements(RDF_NAMESPACE, "li").filter { element ->
+        element.hasAttributeNS(ITEM_NAMESPACE, "Mime") ||
+            element.hasAttributeNS(ITEM_NAMESPACE, "Semantic")
+    }
+    return (nestedItems + directItems).take(MAX_CONTAINER_ITEMS).map { element ->
             MotionContainerItemInfo(
                 mime = element.getAttributeNS(ITEM_NAMESPACE, "Mime").limited(),
                 semantic = element.getAttributeNS(ITEM_NAMESPACE, "Semantic").limited(),
@@ -455,6 +480,7 @@ private fun Document.containerItemEvidence(): List<MotionContainerItemInfo> =
                 paddingBytes = element.getAttributeNS(ITEM_NAMESPACE, "Padding").toLongOrNull(),
             )
         }
+}
 
 private fun Element.asDiagnosticProperty(value: String): String =
     "${namespaceURI.orEmpty()}#$localName=${value.trim().limited()}"
@@ -508,6 +534,28 @@ private fun containsForbiddenXmlDeclaration(bytes: ByteArray): Boolean {
     return "<!DOCTYPE" in ascii || "<!ENTITY" in ascii
 }
 
+/** Accepts the two public API forms: a pure XMP packet or an APP1 standard-XMP payload. */
+private fun normalizeXmpPacket(bytes: ByteArray): ByteArray? {
+    var start = if (bytes.startsWith(STANDARD_XMP_APP1_IDENTIFIER)) {
+        STANDARD_XMP_APP1_IDENTIFIER.size
+    } else {
+        0
+    }
+    var end = bytes.size
+    while (start < end && bytes[start].isXmlEdgePadding()) start++
+    while (end > start && bytes[end - 1].isXmlEdgePadding()) end--
+    if (start >= end) return null
+    return bytes.copyOfRange(start, end)
+}
+
+private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
+    size >= prefix.size && prefix.indices.all { index -> this[index] == prefix[index] }
+
+private fun Byte.isXmlEdgePadding(): Boolean = when (toInt() and 0xff) {
+    0, 0x09, 0x0a, 0x0d, 0x20 -> true
+    else -> false
+}
+
 private object ThrowingXmlErrorHandler : ErrorHandler {
     override fun warning(exception: SAXParseException) = Unit
     override fun error(exception: SAXParseException) = throw exception
@@ -518,6 +566,9 @@ private object RejectingEntityResolver : EntityResolver {
     override fun resolveEntity(publicId: String?, systemId: String?): InputSource =
         throw SAXException("External XML entities are forbidden.")
 }
+
+private val STANDARD_XMP_APP1_IDENTIFIER =
+    "http://ns.adobe.com/xap/1.0/\u0000".encodeToByteArray()
 
 private fun ByteArray.readUInt32(offset: Int): Long {
     if (offset < 0 || size - offset < 4) return -1L

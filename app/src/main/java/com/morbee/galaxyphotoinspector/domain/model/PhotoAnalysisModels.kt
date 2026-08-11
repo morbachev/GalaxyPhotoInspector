@@ -18,6 +18,8 @@ enum class MotionPhotoStatus {
 
 enum class MotionPhotoReason {
     CONFIRMED_FORMAT_1,
+    SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED,
+    DETECTOR_EVIDENCE_CONFLICT,
     XMP_NOT_FOUND,
     XMP_INVALID_SIZE,
     XMP_PARSE_ERROR,
@@ -169,6 +171,7 @@ enum class SamsungEvidenceLevel {
 }
 
 enum class SamsungInvestigationReason {
+    SAMSUNG_MOTION_VIDEO_CONFIRMED,
     SAMSUNG_FORMAT_NOT_YET_IDENTIFIED,
     SEF_TRAILER_NOT_PRESENT,
     SEF_TRAILER_MALFORMED,
@@ -217,6 +220,9 @@ data class SamsungVideoEvidence(
     val ftypPresent: Boolean = false,
     val moovPresent: Boolean = false,
     val mdatPresent: Boolean = false,
+    val videoTrackConfirmed: Boolean = false,
+    val knownVideoSampleEntries: List<String> = emptyList(),
+    val inspectedBoxCount: Int = 0,
     val issue: String? = null,
 )
 

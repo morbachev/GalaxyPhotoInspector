@@ -2,7 +2,6 @@ package com.morbee.galaxyphotoinspector.data.metadata
 
 import android.content.ContentResolver
 import android.net.Uri
-import android.os.CancellationSignal
 import android.system.Os
 import androidx.exifinterface.media.ExifInterface
 import com.morbee.galaxyphotoinspector.domain.analysis.DeviceOriginClassifier
@@ -12,14 +11,12 @@ import com.morbee.galaxyphotoinspector.domain.model.FileAnalysisIssue
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoReason
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
+import com.morbee.galaxyphotoinspector.data.concurrency.executeCancellableContentResolverCall
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asExecutor
 
 class AndroidPhotoContentAnalyzer(
     private val contentResolver: ContentResolver,
@@ -28,39 +25,77 @@ class AndroidPhotoContentAnalyzer(
     override suspend fun analyze(
         photo: PhotoMetadata,
         currentDevice: DeviceIdentity,
-    ): PhotoMetadata = withContext(ioDispatcher) {
-        currentCoroutineContext().ensureActive()
+    ): PhotoMetadata {
         if (!ExifInterface.isSupportedMimeType(photo.mimeType)) {
-            return@withContext photo.copy(
+            return photo.copy(
                 motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
                 motionPhotoReason = MotionPhotoReason.UNSUPPORTED_FORMAT,
                 analysisIssue = FileAnalysisIssue.UNSUPPORTED,
             )
         }
 
-        val cancellationSignal = CancellationSignal()
-        val cancellationHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) cancellationSignal.cancel()
-        }
-        try {
+        return executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+                cancellationSignal, isCancelled ->
+            fun checkpoint() {
+                if (isCancelled()) throw CancellationException("Photo analysis cancelled.")
+            }
             val uri = Uri.parse(photo.documentUri)
             val fileDescriptor = contentResolver.openFileDescriptor(uri, "r", cancellationSignal)
                 ?: throw IOException("The selected document could not be opened for reading.")
             fileDescriptor.use { parcelFileDescriptor ->
+                val actualSize = runCatching { Os.fstat(parcelFileDescriptor.fileDescriptor).st_size }
+                    .getOrNull()?.takeIf { it > 0L } ?: photo.sizeBytes
                 val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
-                currentCoroutineContext().ensureActive()
+                checkpoint()
                 val make = exif.attribute(ExifInterface.TAG_MAKE)
                 val model = exif.attribute(ExifInterface.TAG_MODEL)
                 val software = exif.attribute(ExifInterface.TAG_SOFTWARE)
                 val xmp = exif.getAttributeBytes(ExifInterface.TAG_XMP)
-                val motionResult = MotionPhotoDetector.detect(
+                val standardResult = MotionPhotoDetector.detect(
                     xmp = xmp,
                     fileMimeType = photo.mimeType,
-                    fileSizeBytes = photo.sizeBytes,
+                    fileSizeBytes = actualSize,
                     readAt = { offset, count ->
                         readAt(parcelFileDescriptor.fileDescriptor, offset, count)
                     },
                 )
+                checkpoint()
+                val preliminarySef = SamsungSefTrailerParser.parse(
+                    reader = DiagnosticRandomAccessReader { offset, count ->
+                        readAt(parcelFileDescriptor.fileDescriptor, offset, count)
+                    },
+                    fileSize = actualSize,
+                    jpegEoiOffset = null,
+                    checkpoint = ::checkpoint,
+                )
+                val samsungResult = if (
+                    preliminarySef.motionData.present &&
+                    preliminarySef.motionData.video.videoTrackConfirmed
+                ) {
+                    val jpeg = MotionPhotoDiagnosticScanner.inspectJpegStructure(
+                        reader = DiagnosticRandomAccessReader { offset, count ->
+                            readAt(parcelFileDescriptor.fileDescriptor, offset, count)
+                        },
+                        fileSize = actualSize,
+                        checkpoint = ::checkpoint,
+                    ).evidence
+                    val verifiedSef = SamsungSefTrailerParser.parse(
+                        reader = DiagnosticRandomAccessReader { offset, count ->
+                            readAt(parcelFileDescriptor.fileDescriptor, offset, count)
+                        },
+                        fileSize = actualSize,
+                        jpegEoiOffset = jpeg.eoiOffset,
+                        checkpoint = ::checkpoint,
+                    )
+                    SamsungMotionPhotoDetector.detect(photo.mimeType, jpeg, verifiedSef)
+                } else {
+                    SamsungMotionPhotoDetector.detect(
+                        photo.mimeType,
+                        com.morbee.galaxyphotoinspector.domain.model.JpegStructureEvidence(),
+                        preliminarySef,
+                    )
+                }
+                val motionResult = mergeMotionPhotoResults(standardResult, samsungResult)
                 photo.copy(
                     width = positiveAttribute(
                         exif,
@@ -85,8 +120,6 @@ class AndroidPhotoContentAnalyzer(
                     analysisIssue = null,
                 )
             }
-        } finally {
-            cancellationHandle?.dispose()
         }
     }
 }

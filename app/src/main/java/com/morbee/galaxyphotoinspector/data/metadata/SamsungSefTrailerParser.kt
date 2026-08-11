@@ -11,8 +11,8 @@ import com.morbee.galaxyphotoinspector.domain.model.SamsungVideoEvidence
 import java.util.Locale
 
 /**
- * Strict, bounded diagnostic parser for the reverse-engineered Samsung SEF trailer layout.
- * A successful parse is evidence only and is never a production Motion Photo classification.
+ * Strict, bounded evidence parser for the observed Samsung SEF trailer layout.
+ * Classification is performed separately and requires every structural invariant to hold.
  */
 internal object SamsungSefTrailerParser {
     fun parse(
@@ -334,97 +334,28 @@ internal object SamsungSefTrailerParser {
                 issue = "VIDEO_BOUNDS_INVALID",
             )
         }
-        var cursor = offset
-        var boxCount = 0
-        var ftyp = false
-        var moov = false
-        var mdat = false
-        var malformed = false
-        while (cursor < end && boxCount < MAX_VIDEO_BOXES) {
-            checkpoint()
-            val header = reader.readExact(
-                cursor,
-                minOf(ISOBMFF_LARGE_HEADER_BYTES.toLong(), end - cursor).toInt(),
-            )
-                ?: run {
-                    malformed = true
-                    break
-                }
-            if (header.size < ISOBMFF_HEADER_BYTES) {
-                malformed = true
-                break
-            }
-            val size32 = header.readUInt32Be(0)
-            val typeBytes = header.copyOfRange(4, 8)
-            if (!typeBytes.all { (it.toInt() and 0xff) in BOX_TYPE_ASCII }) {
-                malformed = true
-                break
-            }
-            val headerBytes: Long
-            val boxSize: Long
-            when (size32) {
-                0L -> {
-                    headerBytes = ISOBMFF_HEADER_BYTES.toLong()
-                    boxSize = end - cursor
-                }
-                1L -> {
-                    if (header.size < ISOBMFF_LARGE_HEADER_BYTES) {
-                        malformed = true
-                        break
-                    }
-                    headerBytes = ISOBMFF_LARGE_HEADER_BYTES.toLong()
-                    boxSize = header.readUInt64BeOrNegative(8)
-                }
-                else -> {
-                    headerBytes = ISOBMFF_HEADER_BYTES.toLong()
-                    boxSize = size32
-                }
-            }
-            val boxEnd = checkedAdd(cursor, boxSize)
-            if (boxSize < headerBytes || boxEnd == null || boxEnd > end) {
-                malformed = true
-                break
-            }
-            when (typeBytes.toString(Charsets.US_ASCII)) {
-                "ftyp" -> {
-                    val brand = if (boxSize >= headerBytes + FTYP_MIN_PAYLOAD_BYTES) {
-                        reader.readExact(cursor + headerBytes, FTYP_BRAND_BYTES)
-                    } else {
-                        null
-                    }
-                    if (brand == null ||
-                        !brand.all { (it.toInt() and 0xff) in BOX_TYPE_ASCII }
-                    ) {
-                        malformed = true
-                        break
-                    }
-                    ftyp = true
-                }
-                "moov" -> moov = true
-                "mdat" -> mdat = true
-            }
-            boxCount++
-            cursor = boxEnd
-        }
-        if (boxCount >= MAX_VIDEO_BOXES && cursor < end) malformed = true
-        val structureConfirmed = !malformed && cursor == end && ftyp && moov && mdat
+        val verification = BoundedIsobmffVideoVerifier.verify(
+            reader = reader,
+            offset = offset,
+            length = length,
+            checkpoint = checkpoint,
+        )
         return SamsungVideoEvidence(
             offset = offset,
             length = length,
             boundsValid = true,
             signature = when {
-                structureConfirmed -> "ISOBMFF_FTYP_MOOV_MDAT"
-                ftyp -> "ISOBMFF_FTYP_PARTIAL"
+                verification.structureValid -> "ISOBMFF_VIDEO_TRACK_CONFIRMED"
+                verification.ftypPresent -> "ISOBMFF_FTYP_PARTIAL"
                 else -> null
             },
-            ftypPresent = ftyp,
-            moovPresent = moov,
-            mdatPresent = mdat,
-            issue = when {
-                malformed -> "VIDEO_BOX_STRUCTURE_MALFORMED"
-                !structureConfirmed -> "VIDEO_STRUCTURE_UNCONFIRMED"
-                else -> null
-            },
+            ftypPresent = verification.ftypPresent,
+            moovPresent = verification.moovPresent,
+            mdatPresent = verification.mdatPresent,
+            videoTrackConfirmed = verification.videoTrackConfirmed,
+            knownVideoSampleEntries = verification.knownVideoSampleEntries,
+            inspectedBoxCount = verification.boxCount,
+            issue = verification.issue,
         )
     }
 
@@ -489,13 +420,6 @@ private fun ByteArray.readUInt32Be(offset: Int): Long =
         ((this[offset + 2].toLong() and 0xffL) shl 8) or
         (this[offset + 3].toLong() and 0xffL)
 
-private fun ByteArray.readUInt64BeOrNegative(offset: Int): Long {
-    if ((this[offset].toInt() and 0x80) != 0) return -1L
-    var result = 0L
-    repeat(8) { index -> result = (result shl 8) or (this[offset + index].toLong() and 0xffL) }
-    return result
-}
-
 private fun ByteArray.matchesAt(offset: Int, expected: ByteArray): Boolean =
     offset >= 0 && size - offset >= expected.size &&
         expected.indices.all { index -> this[offset + index] == expected[index] }
@@ -529,10 +453,6 @@ private const val DIRECTORY_HEADER_BYTES = 12
 private const val DIRECTORY_ENTRY_BYTES = 12
 private const val RECORD_HEADER_BYTES = 8
 private const val MPV_REFERENCE_BYTES = 12
-private const val ISOBMFF_HEADER_BYTES = 8
-private const val ISOBMFF_LARGE_HEADER_BYTES = 16
-private const val FTYP_BRAND_BYTES = 4
-private const val FTYP_MIN_PAYLOAD_BYTES = 8L
 private const val MAX_DIRECTORY_BYTES = 1024L * 1024L
 private const val MAX_ENTRY_COUNT = 4_096L
 private const val MAX_RECORDED_ENTRIES = 128
@@ -540,7 +460,6 @@ private const val MAX_ENTRY_NAME_BYTES = 256L
 private const val MAX_PHOTO_EDITOR_INSPECTION_BYTES = 64L * 1024L
 private const val MAX_VERSION_INSPECTION_BYTES = 64L
 private const val MAX_MOTION_PREFIX_BYTES = 16L
-private const val MAX_VIDEO_BOXES = 512
 private const val PAYLOAD_CHECKPOINT_BYTES = 4_096
 private val SAFE_ENTRY_NAME_ASCII = 0x20..0x7e
 private val SAFE_VERSION_ASCII = 0x20..0x7e
