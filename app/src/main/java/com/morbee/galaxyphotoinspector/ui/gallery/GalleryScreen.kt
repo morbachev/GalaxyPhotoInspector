@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,11 +67,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
-import com.morbee.galaxyphotoinspector.data.copy.CompressionCopyCriteria
 import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
 import com.morbee.galaxyphotoinspector.data.copy.CopyIssueKind
 import com.morbee.galaxyphotoinspector.data.copy.OpenCopyDestinationTreeGrant
@@ -99,7 +97,6 @@ import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import com.morbee.galaxyphotoinspector.ui.thumbnail.PhotoThumbnail
 import com.morbee.galaxyphotoinspector.ui.thumbnail.PhotoThumbnailLoader
 import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailPurpose
-import androidx.compose.ui.unit.DpSize
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -170,11 +167,17 @@ fun GalleryRoute(
                 uiState.copyDestination?.tree?.value?.let(Uri::parse)
             )
         },
-        onRequestMotionCopy = viewModel::requestMotionPhotoCopy,
-        onRequestCompressionCopy = viewModel::requestCompressionCandidateCopy,
+        onRequestSelectedMotionCopy = viewModel::requestSelectedMotionPhotoCopy,
+        onRequestSelectedCompressionCopy = viewModel::requestSelectedCompressionCopy,
+        onRequestSelectedPhotoCopy = viewModel::requestSelectedPhotoCopy,
         onCancelCopy = viewModel::cancelCopy,
         onTogglePhotoSelection = viewModel::togglePhotoSelection,
+        onSelectVisiblePhotos = viewModel::selectVisiblePhotos,
+        onDeselectVisiblePhotos = viewModel::deselectVisiblePhotos,
         onClearPhotoSelection = viewModel::clearPhotoSelection,
+        onOpenPhotoViewer = viewModel::openPhotoViewer,
+        onUpdateViewerPage = viewModel::updateViewerPage,
+        onClosePhotoViewer = viewModel::closePhotoViewer,
         onRequestDeletion = {
             val selection = viewModel.beginDeletion()
             if (selection != null) {
@@ -321,11 +324,17 @@ fun GalleryScreen(
     onUpdate: () -> Unit,
     onCancel: () -> Unit,
     onSelectCopyDestination: () -> Unit,
-    onRequestMotionCopy: () -> Unit,
-    onRequestCompressionCopy: (CompressionCopyCriteria) -> Unit,
+    onRequestSelectedMotionCopy: (List<String>) -> Unit,
+    onRequestSelectedCompressionCopy: (List<String>) -> Unit,
+    onRequestSelectedPhotoCopy: (List<String>) -> Unit,
     onCancelCopy: () -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onSelectVisiblePhotos: (List<PhotoMetadata>) -> Unit,
+    onDeselectVisiblePhotos: (Set<String>) -> Unit,
     onClearPhotoSelection: () -> Unit,
+    onOpenPhotoViewer: (PhotoViewerOrigin, List<PhotoMetadata>, PhotoMetadata) -> Boolean,
+    onUpdateViewerPage: (Int) -> Unit,
+    onClosePhotoViewer: () -> Unit,
     onRequestDeletion: () -> Unit,
     diagnosticState: MotionPhotoDiagnosticUiState,
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
@@ -336,14 +345,22 @@ fun GalleryScreen(
 ) {
     var view by rememberSaveable { mutableStateOf(GalleryView.OVERVIEW) }
     var duplicateCategory by rememberSaveable { mutableStateOf(DuplicateCategory.FILENAME) }
-    var motionFilter by rememberSaveable { mutableStateOf(MotionStatusFilter.ALL) }
-    var includeOtherCompression by rememberSaveable { mutableStateOf(true) }
-    var includeUnknownCompression by rememberSaveable { mutableStateOf(true) }
+    var motionFilter by rememberSaveable { mutableStateOf(BrowseMotionFilter.ALL) }
+    var motionSort by rememberSaveable { mutableStateOf(PhotoSort.NEWEST) }
+    var compressionDeviceFilter by rememberSaveable {
+        mutableStateOf(BrowseDeviceFilter.NON_CURRENT)
+    }
+    var compressionResolutionFilter by rememberSaveable {
+        mutableStateOf(BrowseResolutionFilter.ALL)
+    }
+    var compressionSort by rememberSaveable { mutableStateOf(PhotoSort.LARGEST) }
     var compressionThresholdMiB by rememberSaveable { mutableIntStateOf(DEFAULT_THRESHOLD_MIB) }
+    var manualMotionFilter by rememberSaveable { mutableStateOf(BrowseMotionFilter.ALL) }
+    var manualDeviceFilter by rememberSaveable { mutableStateOf(BrowseDeviceFilter.ALL) }
+    var manualSort by rememberSaveable { mutableStateOf(PhotoSort.NEWEST) }
+    var duplicatePhotoSort by rememberSaveable { mutableStateOf(PhotoSort.NEWEST) }
     var selectedGroupIndex by rememberSaveable { mutableIntStateOf(0) }
     var detailLimit by rememberSaveable { mutableIntStateOf(INITIAL_DETAIL_LIMIT) }
-    var selectedPhotoId by rememberSaveable { mutableStateOf<String?>(null) }
-    var photoDetailReturnView by rememberSaveable { mutableStateOf(GalleryView.MANUAL) }
     val sourceToken = uiState.browseSourceToken()
     var retainedSourceToken by rememberSaveable { mutableStateOf(sourceToken) }
     val motionGridState = rememberLazyGridState()
@@ -352,15 +369,81 @@ fun GalleryScreen(
     val duplicateGroupListState = rememberLazyListState()
     val duplicateDetailGridState = rememberLazyGridState()
     val navigationLocked = uiState.allMutatingControlsLocked || uiState.isAnalyzing
+    val coroutineScope = rememberCoroutineScope()
+
+    val browseQuery = when (view) {
+        GalleryView.MOTION -> PhotoBrowseQuery(
+            sort = motionSort,
+            motion = motionFilter,
+        )
+        GalleryView.COMPRESSION -> PhotoBrowseQuery(
+            sort = compressionSort,
+            device = compressionDeviceFilter,
+            minimumSizeBytes = compressionThresholdMiB * 1024L * 1024L,
+            resolution = compressionResolutionFilter,
+        )
+        GalleryView.MANUAL -> PhotoBrowseQuery(
+            sort = manualSort,
+            motion = manualMotionFilter,
+            device = manualDeviceFilter,
+        )
+        GalleryView.DUPLICATE_DETAIL -> PhotoBrowseQuery(sort = duplicatePhotoSort)
+        else -> PhotoBrowseQuery(sort = PhotoSort.NEWEST)
+    }
+    val browseRequest = BrowseRequest(
+        sourceToken = sourceToken,
+        view = view,
+        query = browseQuery,
+        duplicateCategory = duplicateCategory,
+        groupIndex = selectedGroupIndex,
+        detailLimit = detailLimit,
+    )
+    val browseResult by produceState(
+        initialValue = BrowseResult(browseRequest, emptyList()),
+        key1 = browseRequest,
+        key2 = uiState.snapshot,
+    ) {
+        value = BrowseResult(browseRequest, emptyList())
+        val snapshot = uiState.snapshot
+        value = BrowseResult(
+            request = browseRequest,
+            photos = if (snapshot == null) emptyList() else withContext(Dispatchers.Default) {
+                val source = when (browseRequest.view) {
+                    GalleryView.MOTION,
+                    GalleryView.COMPRESSION,
+                    GalleryView.MANUAL,
+                    -> snapshot.inspection.photos
+                    GalleryView.DUPLICATE_DETAIL -> snapshot.duplicates
+                        .groups(browseRequest.duplicateCategory)
+                        .getOrNull(browseRequest.groupIndex)
+                        ?.files
+                        .orEmpty()
+                    else -> emptyList()
+                }
+                val browsed = browsePhotos(source, browseRequest.query)
+                if (browseRequest.view == GalleryView.DUPLICATE_DETAIL) {
+                    browsed.take(browseRequest.detailLimit)
+                } else {
+                    browsed
+                }
+            },
+        )
+    }
+    val activePhotos = browseResult.takeIf { it.request == browseRequest }?.photos.orEmpty()
+    val viewerReturnView = uiState.viewerSession?.origin?.toGalleryView() ?: GalleryView.OVERVIEW
 
     val navigateBack = {
         if (!navigationLocked) {
             view = when (view) {
                 GalleryView.MOTION_DIAGNOSTIC -> {
                     onCloseMotionDiagnostic()
-                    view.backDestination(false, photoDetailReturnView)
+                    view.backDestination(false, viewerReturnView)
                 }
-                else -> view.backDestination(false, photoDetailReturnView)
+                GalleryView.PHOTO_VIEWER -> {
+                    onClosePhotoViewer()
+                    viewerReturnView
+                }
+                else -> view.backDestination(false, viewerReturnView)
             }
         }
     }
@@ -374,11 +457,17 @@ fun GalleryScreen(
             if (view == GalleryView.MOTION_DIAGNOSTIC) onCloseMotionDiagnostic()
             view = GalleryView.OVERVIEW
             detailLimit = INITIAL_DETAIL_LIMIT
-            selectedPhotoId = null
-            motionFilter = MotionStatusFilter.ALL
-            includeOtherCompression = true
-            includeUnknownCompression = true
+            onClosePhotoViewer()
+            motionFilter = BrowseMotionFilter.ALL
+            motionSort = PhotoSort.NEWEST
+            compressionDeviceFilter = BrowseDeviceFilter.NON_CURRENT
+            compressionResolutionFilter = BrowseResolutionFilter.ALL
+            compressionSort = PhotoSort.LARGEST
             compressionThresholdMiB = DEFAULT_THRESHOLD_MIB
+            manualMotionFilter = BrowseMotionFilter.ALL
+            manualDeviceFilter = BrowseDeviceFilter.ALL
+            manualSort = PhotoSort.NEWEST
+            duplicatePhotoSort = PhotoSort.NEWEST
             duplicateCategory = DuplicateCategory.FILENAME
             motionGridState.scrollToItem(0)
             compressionGridState.scrollToItem(0)
@@ -389,10 +478,36 @@ fun GalleryScreen(
         }
     }
 
+    LaunchedEffect(view, uiState.viewerSession) {
+        if (view == GalleryView.PHOTO_VIEWER && uiState.viewerSession == null) {
+            view = GalleryView.OVERVIEW
+        }
+    }
+
+    val isBrowseGrid = view == GalleryView.MOTION ||
+        view == GalleryView.COMPRESSION ||
+        view == GalleryView.MANUAL ||
+        view == GalleryView.DUPLICATE_DETAIL
+    val activePhotoIds = remember(activePhotos) { activePhotos.map(PhotoMetadata::documentId) }
+    val activePhotoIdSet = remember(activePhotoIds) { activePhotoIds.toHashSet() }
+    val visibleSelectedCount = remember(activePhotoIdSet, uiState.selectedPhotoIds) {
+        uiState.selectedPhotoIds.count(activePhotoIdSet::contains)
+    }
+    val copyEligibleSelectedCount = remember(
+        activePhotos,
+        uiState.selectedPhotoIds,
+        view,
+    ) {
+        activePhotos.count { photo ->
+            photo.documentId in uiState.selectedPhotoIds &&
+                (view != GalleryView.MOTION || photo.motionPhotoStatus == MotionPhotoStatus.MOTION)
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
-            TopAppBar(
+            if (view != GalleryView.PHOTO_VIEWER) TopAppBar(
                 title = {
                     Text(
                         if (uiState.isUpdating) {
@@ -429,15 +544,6 @@ fun GalleryScreen(
             if (uiState.copyPhase == CopyPhase.COPYING) {
                 CopyProgressBanner(uiState, onCancelCopy)
             }
-            if (uiState.selectedPhotoIds.isNotEmpty()) {
-                SelectionActionBar(
-                    selectedCount = uiState.selectedPhotoIds.size,
-                    enabled = uiState.canSelectForDeletion,
-                    isPreparing = uiState.deletionControlsLocked,
-                    onClear = onClearPhotoSelection,
-                    onDelete = onRequestDeletion,
-                )
-            }
             if (uiState.analysisResultOrigin == AnalysisResultOrigin.CACHE_ONLY &&
                 uiState.snapshot != null
             ) {
@@ -450,18 +556,26 @@ fun GalleryScreen(
                 SafetyNotice(error.displayName())
             }
             if (uiState.selectionLimitReached) {
+                SafetyNotice(text = stringResource(R.string.selection_capacity_limit))
+            } else if (uiState.deleteSelectionExceedsBatchLimit) {
                 SafetyNotice(text = stringResource(R.string.delete_selection_limit))
             }
             GalleryBody(
                 uiState = uiState,
                 view = view,
+                activePhotos = activePhotos,
                 duplicateCategory = duplicateCategory,
                 motionFilter = motionFilter,
+                motionSort = motionSort,
+                compressionDeviceFilter = compressionDeviceFilter,
+                compressionResolutionFilter = compressionResolutionFilter,
+                compressionSort = compressionSort,
+                manualMotionFilter = manualMotionFilter,
+                manualDeviceFilter = manualDeviceFilter,
+                manualSort = manualSort,
+                duplicatePhotoSort = duplicatePhotoSort,
                 selectedGroupIndex = selectedGroupIndex,
                 detailLimit = detailLimit,
-                selectedPhotoId = selectedPhotoId,
-                includeOtherCompression = includeOtherCompression,
-                includeUnknownCompression = includeUnknownCompression,
                 compressionThresholdMiB = compressionThresholdMiB,
                 motionGridState = motionGridState,
                 compressionGridState = compressionGridState,
@@ -506,28 +620,91 @@ fun GalleryScreen(
                     if (!navigationLocked) detailLimit += DETAIL_PAGE_SIZE
                 },
                 onMotionFilterChanged = { filter ->
-                    if (!navigationLocked) motionFilter = filter
-                },
-                onCompressionIncludeOtherChanged = {
-                    if (!navigationLocked) includeOtherCompression = it
-                },
-                onCompressionIncludeUnknownChanged = {
-                    if (!navigationLocked) includeUnknownCompression = it
-                },
-                onCompressionThresholdChanged = {
-                    if (!navigationLocked) compressionThresholdMiB = it
-                },
-                onOpenPhoto = { photo, origin ->
-                    if (!navigationLocked) {
-                        selectedPhotoId = photo.documentId
-                        photoDetailReturnView = origin
-                        view = GalleryView.PHOTO_DETAIL
+                    if (!navigationLocked && motionFilter != filter) {
+                        motionFilter = filter
+                        coroutineScope.launch { motionGridState.scrollToItem(0) }
                     }
                 },
+                onMotionSortChanged = { sort ->
+                    if (!navigationLocked && motionSort != sort) {
+                        motionSort = sort
+                        coroutineScope.launch { motionGridState.scrollToItem(0) }
+                    }
+                },
+                onCompressionDeviceChanged = { filter ->
+                    if (!navigationLocked && compressionDeviceFilter != filter) {
+                        compressionDeviceFilter = filter
+                        coroutineScope.launch { compressionGridState.scrollToItem(0) }
+                    }
+                },
+                onCompressionResolutionChanged = { filter ->
+                    if (!navigationLocked && compressionResolutionFilter != filter) {
+                        compressionResolutionFilter = filter
+                        coroutineScope.launch { compressionGridState.scrollToItem(0) }
+                    }
+                },
+                onCompressionSortChanged = { sort ->
+                    if (!navigationLocked && compressionSort != sort) {
+                        compressionSort = sort
+                        coroutineScope.launch { compressionGridState.scrollToItem(0) }
+                    }
+                },
+                onCompressionThresholdChanged = {
+                    if (!navigationLocked && compressionThresholdMiB != it) {
+                        compressionThresholdMiB = it
+                        coroutineScope.launch { compressionGridState.scrollToItem(0) }
+                    }
+                },
+                onResetCompressionFilters = {
+                    if (!navigationLocked) {
+                        compressionDeviceFilter = BrowseDeviceFilter.NON_CURRENT
+                        compressionResolutionFilter = BrowseResolutionFilter.ALL
+                        compressionThresholdMiB = DEFAULT_THRESHOLD_MIB
+                        compressionSort = PhotoSort.LARGEST
+                        coroutineScope.launch { compressionGridState.scrollToItem(0) }
+                    }
+                },
+                onManualMotionChanged = { filter ->
+                    if (!navigationLocked && manualMotionFilter != filter) {
+                        manualMotionFilter = filter
+                        coroutineScope.launch { manualGridState.scrollToItem(0) }
+                    }
+                },
+                onManualDeviceChanged = { filter ->
+                    if (!navigationLocked && manualDeviceFilter != filter) {
+                        manualDeviceFilter = filter
+                        coroutineScope.launch { manualGridState.scrollToItem(0) }
+                    }
+                },
+                onManualSortChanged = { sort ->
+                    if (!navigationLocked && manualSort != sort) {
+                        manualSort = sort
+                        coroutineScope.launch { manualGridState.scrollToItem(0) }
+                    }
+                },
+                onResetManualFilters = {
+                    if (!navigationLocked) {
+                        manualMotionFilter = BrowseMotionFilter.ALL
+                        manualDeviceFilter = BrowseDeviceFilter.ALL
+                        manualSort = PhotoSort.NEWEST
+                        coroutineScope.launch { manualGridState.scrollToItem(0) }
+                    }
+                },
+                onDuplicateSortChanged = { sort ->
+                    if (!navigationLocked && duplicatePhotoSort != sort) {
+                        duplicatePhotoSort = sort
+                        coroutineScope.launch { duplicateDetailGridState.scrollToItem(0) }
+                    }
+                },
+                onOpenPhoto = { photo, origin ->
+                    if (!navigationLocked &&
+                        onOpenPhotoViewer(origin, activePhotos, photo)
+                    ) view = GalleryView.PHOTO_VIEWER
+                },
                 onTogglePhotoSelection = onTogglePhotoSelection,
+                onSelectVisiblePhotos = { onSelectVisiblePhotos(activePhotos) },
+                onDeselectVisiblePhotos = { onDeselectVisiblePhotos(activePhotoIdSet) },
                 onSelectCopyDestination = onSelectCopyDestination,
-                onRequestMotionCopy = onRequestMotionCopy,
-                onRequestCompressionCopy = onRequestCompressionCopy,
                 diagnosticState = diagnosticState,
                 onRequestMotionDiagnostic = { photo ->
                     if (!navigationLocked) {
@@ -536,9 +713,36 @@ fun GalleryScreen(
                     }
                 },
                 onCopyMotionDiagnostic = onCopyMotionDiagnostic,
+                onUpdateViewerPage = onUpdateViewerPage,
                 controlsEnabled = !uiState.allMutatingControlsLocked && !uiState.isAnalyzing,
                 modifier = Modifier.weight(1f),
             )
+            if (isBrowseGrid) {
+                SelectionTray(
+                    selectedCount = uiState.selectedPhotoIds.size,
+                    selectedBytes = uiState.selectedPhotoBytes,
+                    visibleSelectedCount = visibleSelectedCount,
+                    copyEligibleSelectedCount = copyEligibleSelectedCount,
+                    destination = uiState.copyDestination,
+                    controlsEnabled = uiState.canSelectForDeletion,
+                    deleteEnabled = uiState.canDeleteSelection,
+                    copySupported = true,
+                    onClearAll = onClearPhotoSelection,
+                    onSelectDestination = onSelectCopyDestination,
+                    onCopyVisibleSelection = {
+                        when (view) {
+                            GalleryView.MOTION -> onRequestSelectedMotionCopy(activePhotoIds)
+                            GalleryView.COMPRESSION ->
+                                onRequestSelectedCompressionCopy(activePhotoIds)
+                            GalleryView.MANUAL,
+                            GalleryView.DUPLICATE_DETAIL,
+                            -> onRequestSelectedPhotoCopy(activePhotoIds)
+                            else -> Unit
+                        }
+                    },
+                    onDeleteSelection = onRequestDeletion,
+                )
+            }
         }
     }
 }
@@ -547,13 +751,19 @@ fun GalleryScreen(
 private fun GalleryBody(
     uiState: GalleryUiState,
     view: GalleryView,
+    activePhotos: List<PhotoMetadata>,
     duplicateCategory: DuplicateCategory,
-    motionFilter: MotionStatusFilter,
+    motionFilter: BrowseMotionFilter,
+    motionSort: PhotoSort,
+    compressionDeviceFilter: BrowseDeviceFilter,
+    compressionResolutionFilter: BrowseResolutionFilter,
+    compressionSort: PhotoSort,
+    manualMotionFilter: BrowseMotionFilter,
+    manualDeviceFilter: BrowseDeviceFilter,
+    manualSort: PhotoSort,
+    duplicatePhotoSort: PhotoSort,
     selectedGroupIndex: Int,
     detailLimit: Int,
-    selectedPhotoId: String?,
-    includeOtherCompression: Boolean,
-    includeUnknownCompression: Boolean,
     compressionThresholdMiB: Int,
     motionGridState: LazyGridState,
     compressionGridState: LazyGridState,
@@ -570,18 +780,27 @@ private fun GalleryBody(
     onChangeDuplicateCategory: (DuplicateCategory) -> Unit,
     onOpenGroup: (Int) -> Unit,
     onShowMore: () -> Unit,
-    onMotionFilterChanged: (MotionStatusFilter) -> Unit,
-    onCompressionIncludeOtherChanged: (Boolean) -> Unit,
-    onCompressionIncludeUnknownChanged: (Boolean) -> Unit,
+    onMotionFilterChanged: (BrowseMotionFilter) -> Unit,
+    onMotionSortChanged: (PhotoSort) -> Unit,
+    onCompressionDeviceChanged: (BrowseDeviceFilter) -> Unit,
+    onCompressionResolutionChanged: (BrowseResolutionFilter) -> Unit,
+    onCompressionSortChanged: (PhotoSort) -> Unit,
     onCompressionThresholdChanged: (Int) -> Unit,
-    onOpenPhoto: (PhotoMetadata, GalleryView) -> Unit,
+    onResetCompressionFilters: () -> Unit,
+    onManualMotionChanged: (BrowseMotionFilter) -> Unit,
+    onManualDeviceChanged: (BrowseDeviceFilter) -> Unit,
+    onManualSortChanged: (PhotoSort) -> Unit,
+    onResetManualFilters: () -> Unit,
+    onDuplicateSortChanged: (PhotoSort) -> Unit,
+    onOpenPhoto: (PhotoMetadata, PhotoViewerOrigin) -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onSelectVisiblePhotos: () -> Unit,
+    onDeselectVisiblePhotos: () -> Unit,
     onSelectCopyDestination: () -> Unit,
-    onRequestMotionCopy: () -> Unit,
-    onRequestCompressionCopy: (CompressionCopyCriteria) -> Unit,
     diagnosticState: MotionPhotoDiagnosticUiState,
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
     onCopyMotionDiagnostic: () -> Unit,
+    onUpdateViewerPage: (Int) -> Unit,
     controlsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -634,20 +853,21 @@ private fun GalleryBody(
 
         view == GalleryView.MOTION -> MotionPhotoScreen(
             snapshot = uiState.snapshot,
+            photos = activePhotos,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
             gridState = motionGridState,
             filter = motionFilter,
+            sort = motionSort,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
             onFilterChanged = onMotionFilterChanged,
-            onOpenPhoto = { onOpenPhoto(it, GalleryView.MOTION) },
-            copyDestination = uiState.copyDestination,
-            copyEnabled = uiState.canPrepareCopy,
-            onSelectCopyDestination = onSelectCopyDestination,
-            onRequestCopy = onRequestMotionCopy,
+            onSortChanged = onMotionSortChanged,
+            onSelectVisiblePhotos = onSelectVisiblePhotos,
+            onDeselectVisiblePhotos = onDeselectVisiblePhotos,
+            onOpenPhoto = { onOpenPhoto(it, PhotoViewerOrigin.MOTION) },
             modifier = modifier,
         )
         view == GalleryView.MOTION_DIAGNOSTIC -> MotionPhotoDiagnosticScreen(
@@ -658,28 +878,34 @@ private fun GalleryBody(
         )
         view == GalleryView.COMPRESSION -> CompressionCandidateScreen(
             snapshot = uiState.snapshot,
+            photos = activePhotos,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
             gridState = compressionGridState,
-            includeOther = includeOtherCompression,
-            includeUnknown = includeUnknownCompression,
+            deviceFilter = compressionDeviceFilter,
+            resolutionFilter = compressionResolutionFilter,
+            sort = compressionSort,
             thresholdMiB = compressionThresholdMiB,
-            onIncludeOtherChanged = onCompressionIncludeOtherChanged,
-            onIncludeUnknownChanged = onCompressionIncludeUnknownChanged,
+            onDeviceChanged = onCompressionDeviceChanged,
+            onResolutionChanged = onCompressionResolutionChanged,
+            onSortChanged = onCompressionSortChanged,
             onThresholdChanged = onCompressionThresholdChanged,
+            onResetFilters = onResetCompressionFilters,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
-            copyDestination = uiState.copyDestination,
-            copyEnabled = uiState.canPrepareCopy,
-            onSelectCopyDestination = onSelectCopyDestination,
-            onRequestCopy = onRequestCompressionCopy,
-            onOpenPhoto = { onOpenPhoto(it, GalleryView.COMPRESSION) },
+            onSelectVisiblePhotos = onSelectVisiblePhotos,
+            onDeselectVisiblePhotos = onDeselectVisiblePhotos,
+            onOpenPhoto = { onOpenPhoto(it, PhotoViewerOrigin.COMPRESSION) },
             modifier = modifier,
         )
         view == GalleryView.MANUAL -> ManualOrganizeScreen(
-            photos = uiState.snapshot.inspection.photos,
+            photos = activePhotos,
+            totalPhotoCount = uiState.snapshot.inspection.photos.size,
+            motionFilter = manualMotionFilter,
+            deviceFilter = manualDeviceFilter,
+            sort = manualSort,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
             gridState = manualGridState,
@@ -687,22 +913,29 @@ private fun GalleryBody(
             selectionEnabled = uiState.canSelectForDeletion,
             controlsEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
-            onOpenPhoto = { onOpenPhoto(it, GalleryView.MANUAL) },
+            onMotionChanged = onManualMotionChanged,
+            onDeviceChanged = onManualDeviceChanged,
+            onSortChanged = onManualSortChanged,
+            onResetFilters = onResetManualFilters,
+            onSelectVisiblePhotos = onSelectVisiblePhotos,
+            onDeselectVisiblePhotos = onDeselectVisiblePhotos,
+            onOpenPhoto = { onOpenPhoto(it, PhotoViewerOrigin.MANUAL) },
             modifier = modifier,
         )
-        view == GalleryView.PHOTO_DETAIL -> PhotoDetailScreen(
-            photo = uiState.snapshot.inspection.photos.firstOrNull {
-                it.documentId == selectedPhotoId
-            },
+        view == GalleryView.PHOTO_VIEWER -> uiState.viewerSession?.let { session ->
+            PhotoViewerScreen(
+            session = session,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             controlsEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
+            onPageSettled = onUpdateViewerPage,
             onRequestMotionDiagnostic = onRequestMotionDiagnostic,
             modifier = modifier,
         )
+        }
         view == GalleryView.DUPLICATE_GROUPS -> DuplicateGroupScreen(
             duplicates = uiState.snapshot.duplicates,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
@@ -721,13 +954,18 @@ private fun GalleryBody(
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
             gridState = duplicateDetailGridState,
+            visibleFiles = activePhotos,
+            sort = duplicatePhotoSort,
+            onSortChanged = onDuplicateSortChanged,
             limit = detailLimit,
             onShowMore = onShowMore,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             controlsEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
-            onOpenPhoto = { onOpenPhoto(it, GalleryView.DUPLICATE_DETAIL) },
+            onSelectVisiblePhotos = onSelectVisiblePhotos,
+            onDeselectVisiblePhotos = onDeselectVisiblePhotos,
+            onOpenPhoto = { onOpenPhoto(it, PhotoViewerOrigin.DUPLICATE_DETAIL) },
             modifier = modifier,
         )
     }
@@ -1183,34 +1421,23 @@ private fun EmptyStateCard(
 @Composable
 private fun MotionPhotoScreen(
     snapshot: AnalysisSnapshot,
+    photos: List<PhotoMetadata>,
     selectedTree: TreeReference,
     thumbnailLoader: PhotoThumbnailLoader,
     gridState: LazyGridState,
-    filter: MotionStatusFilter,
+    filter: BrowseMotionFilter,
+    sort: PhotoSort,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
-    onFilterChanged: (MotionStatusFilter) -> Unit,
+    onFilterChanged: (BrowseMotionFilter) -> Unit,
+    onSortChanged: (PhotoSort) -> Unit,
+    onSelectVisiblePhotos: () -> Unit,
+    onDeselectVisiblePhotos: () -> Unit,
     onOpenPhoto: (PhotoMetadata) -> Unit,
-    copyDestination: CopyDestinationAccess?,
-    copyEnabled: Boolean,
-    onSelectCopyDestination: () -> Unit,
-    onRequestCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val photos by produceState(
-        initialValue = emptyList(),
-        key1 = snapshot,
-        key2 = filter,
-    ) {
-        value = withContext(Dispatchers.Default) {
-            val requiredStatus = filter.status
-            if (requiredStatus == null) snapshot.inspection.photos else {
-                snapshot.inspection.photos.filter { it.motionPhotoStatus == requiredStatus }
-            }
-        }
-    }
     PhotoGrid(
         photos = photos,
         selectedTree = selectedTree,
@@ -1263,32 +1490,32 @@ private fun MotionPhotoScreen(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                CopyActionCard(
-                    category = PhotoCopyCategory.MOTION_PHOTO,
-                    destination = copyDestination,
-                    itemCount = snapshot.motionSummary.count,
-                    totalBytes = snapshot.motionSummary.totalFileBytes,
-                    copyEnabled = copyEnabled && snapshot.motionSummary.count > 0,
-                    controlsEnabled = filtersEnabled,
-                    onSelectDestination = onSelectCopyDestination,
-                    onRequestCopy = onRequestCopy,
-                )
                 if (snapshot.motionSummary.count == 0) {
                     SafetyNotice(stringResource(R.string.motion_copy_waiting_for_confirmation))
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(MotionStatusFilter.entries) { choice ->
-                        FilterChip(
-                            selected = filter == choice,
-                            onClick = { onFilterChanged(choice) },
-                            enabled = filtersEnabled,
-                            label = { Text(choice.displayName()) },
-                        )
-                    }
-                }
+                MotionFilterControls(filter, filtersEnabled, onFilterChanged)
+                SortControls(sort, filtersEnabled, onSortChanged)
                 Text(
-                    stringResource(R.string.displayed_photo_count, photos.size),
+                    stringResource(
+                        R.string.filter_result_count,
+                        photos.size,
+                        snapshot.inspection.photos.size,
+                    ),
                     style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SelectionScopeControls(
+                    visibleCount = photos.size,
+                    visibleSelectedCount = photos.count {
+                        it.documentId in selectedPhotoIds
+                    },
+                    enabled = selectionEnabled,
+                    onSelectAll = onSelectVisiblePhotos,
+                    onDeselectAll = onDeselectVisiblePhotos,
+                )
+                Text(
+                    stringResource(R.string.motion_selection_copy_notice),
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -1316,58 +1543,6 @@ private fun MotionCountTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
-}
-
-@Composable
-private fun CopyActionCard(
-    category: PhotoCopyCategory,
-    destination: CopyDestinationAccess?,
-    itemCount: Int,
-    totalBytes: Long,
-    copyEnabled: Boolean,
-    controlsEnabled: Boolean,
-    onSelectDestination: () -> Unit,
-    onRequestCopy: () -> Unit,
-) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                stringResource(R.string.extract_copy_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(stringResource(R.string.copy_target_summary, itemCount, formatFileSize(totalBytes)))
-            MetadataLine(
-                stringResource(R.string.copy_destination_label),
-                destination?.displayName ?: stringResource(R.string.copy_destination_not_selected),
-            )
-            Text(
-                stringResource(R.string.copy_raw_verification_notice),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onSelectDestination, enabled = controlsEnabled) {
-                    Text(stringResource(R.string.select_copy_destination))
-                }
-                FilledTonalButton(
-                    onClick = onRequestCopy,
-                    enabled = copyEnabled,
-                ) {
-                    Text(
-                        stringResource(
-                            R.string.copy_category_items,
-                            category.displayName(),
-                            itemCount,
-                        )
-                    )
-                }
-            }
         }
     }
 }
@@ -1949,44 +2124,28 @@ private fun diagnosticStatusColor(status: MotionPhotoStatus): Color = when (stat
 @Composable
 private fun CompressionCandidateScreen(
     snapshot: AnalysisSnapshot,
+    photos: List<PhotoMetadata>,
     selectedTree: TreeReference,
     thumbnailLoader: PhotoThumbnailLoader,
     gridState: LazyGridState,
-    includeOther: Boolean,
-    includeUnknown: Boolean,
+    deviceFilter: BrowseDeviceFilter,
+    resolutionFilter: BrowseResolutionFilter,
+    sort: PhotoSort,
     thresholdMiB: Int,
-    onIncludeOtherChanged: (Boolean) -> Unit,
-    onIncludeUnknownChanged: (Boolean) -> Unit,
+    onDeviceChanged: (BrowseDeviceFilter) -> Unit,
+    onResolutionChanged: (BrowseResolutionFilter) -> Unit,
+    onSortChanged: (PhotoSort) -> Unit,
     onThresholdChanged: (Int) -> Unit,
+    onResetFilters: () -> Unit,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
-    copyDestination: CopyDestinationAccess?,
-    copyEnabled: Boolean,
-    onSelectCopyDestination: () -> Unit,
-    onRequestCopy: (CompressionCopyCriteria) -> Unit,
+    onSelectVisiblePhotos: () -> Unit,
+    onDeselectVisiblePhotos: () -> Unit,
     onOpenPhoto: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val filter = CompressionFilter(includeOther, includeUnknown, thresholdMiB)
-    val photos by produceState<List<PhotoMetadata>>(
-        initialValue = emptyList(),
-        key1 = snapshot,
-        key2 = filter,
-    ) {
-        value = withContext(Dispatchers.Default) {
-            val threshold = thresholdMiB * 1024L * 1024L
-            snapshot.inspection.photos.asSequence()
-                .filter { (it.sizeBytes ?: -1L) >= threshold }
-                .filter {
-                    (includeOther && it.deviceOrigin == DeviceOrigin.OTHER_DEVICE) ||
-                        (includeUnknown && it.deviceOrigin == DeviceOrigin.UNKNOWN)
-                }
-                .sortedByDescending { it.sizeBytes ?: -1L }
-                .toList()
-        }
-    }
     PhotoGrid(
         photos = photos,
         selectedTree = selectedTree,
@@ -2006,23 +2165,10 @@ private fun CompressionCandidateScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(stringResource(R.string.compression_candidate_explanation))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = includeOther,
-                        onClick = { onIncludeOtherChanged(!includeOther) },
-                        enabled = filtersEnabled,
-                        label = { Text(stringResource(R.string.other_device_filter)) },
-                    )
-                    FilterChip(
-                        selected = includeUnknown,
-                        onClick = { onIncludeUnknownChanged(!includeUnknown) },
-                        enabled = filtersEnabled,
-                        label = { Text(stringResource(R.string.no_exif_device_filter)) },
-                    )
-                }
+                DeviceFilterControls(deviceFilter, filtersEnabled, onDeviceChanged)
                 Text(stringResource(R.string.minimum_size_filter))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    THRESHOLD_CHOICES.forEach { choice ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(THRESHOLD_CHOICES) { choice ->
                         FilterChip(
                             selected = thresholdMiB == choice,
                             onClick = { onThresholdChanged(choice) },
@@ -2031,24 +2177,30 @@ private fun CompressionCandidateScreen(
                         )
                     }
                 }
-                Text(stringResource(R.string.candidate_file_count, photos.size))
-                CopyActionCard(
-                    category = PhotoCopyCategory.COMPRESSION_CANDIDATE,
-                    destination = copyDestination,
-                    itemCount = photos.size,
-                    totalBytes = photos.sumOf { it.sizeBytes ?: 0L },
-                    copyEnabled = copyEnabled && photos.isNotEmpty(),
-                    controlsEnabled = filtersEnabled,
-                    onSelectDestination = onSelectCopyDestination,
-                    onRequestCopy = {
-                        onRequestCopy(
-                            CompressionCopyCriteria(
-                                includeOtherDevice = includeOther,
-                                includeUnknownDevice = includeUnknown,
-                                minimumSizeBytes = thresholdMiB * 1024L * 1024L,
-                            )
-                        )
+                ResolutionFilterControls(
+                    resolutionFilter,
+                    filtersEnabled,
+                    onResolutionChanged,
+                )
+                SortControls(sort, filtersEnabled, onSortChanged)
+                TextButton(onClick = onResetFilters, enabled = filtersEnabled) {
+                    Text(stringResource(R.string.clear_filters))
+                }
+                Text(
+                    stringResource(
+                        R.string.filter_result_count,
+                        photos.size,
+                        snapshot.inspection.photos.size,
+                    )
+                )
+                SelectionScopeControls(
+                    visibleCount = photos.size,
+                    visibleSelectedCount = photos.count {
+                        it.documentId in selectedPhotoIds
                     },
+                    enabled = selectionEnabled,
+                    onSelectAll = onSelectVisiblePhotos,
+                    onDeselectAll = onDeselectVisiblePhotos,
                 )
                 Text(
                     stringResource(R.string.compression_copy_only_notice),
@@ -2170,15 +2322,20 @@ private fun DuplicateGroupScreen(
 @Composable
 private fun DuplicateDetailScreen(
     group: DuplicateCandidateGroup?,
+    visibleFiles: List<PhotoMetadata>,
     selectedTree: TreeReference,
     thumbnailLoader: PhotoThumbnailLoader,
     gridState: LazyGridState,
+    sort: PhotoSort,
+    onSortChanged: (PhotoSort) -> Unit,
     limit: Int,
     onShowMore: () -> Unit,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     controlsEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onSelectVisiblePhotos: () -> Unit,
+    onDeselectVisiblePhotos: () -> Unit,
     onOpenPhoto: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2186,7 +2343,6 @@ private fun DuplicateDetailScreen(
         CenteredMessage(modifier) { Text(stringResource(R.string.group_not_found)) }
         return
     }
-    val visibleFiles = remember(group, limit) { group.files.take(limit) }
     PhotoGrid(
         photos = visibleFiles,
         selectedTree = selectedTree,
@@ -2202,29 +2358,39 @@ private fun DuplicateDetailScreen(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SafetyNotice(stringResource(R.string.duplicate_candidate_warning))
-            Text(
-                text = stringResource(
-                    R.string.detail_display_count,
-                    visibleFiles.size,
-                    group.files.size,
-                ),
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
+                    SortControls(sort, controlsEnabled, onSortChanged)
+                    Text(
+                        text = stringResource(
+                            R.string.detail_display_count,
+                            visibleFiles.size,
+                            group.files.size,
+                        ),
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                    SelectionScopeControls(
+                        visibleCount = visibleFiles.size,
+                        visibleSelectedCount = visibleFiles.count {
+                            it.documentId in selectedPhotoIds
+                        },
+                        enabled = selectionEnabled,
+                        onSelectAll = onSelectVisiblePhotos,
+                        onDeselectAll = onDeselectVisiblePhotos,
+                    )
                 }
             }
         },
         footer = {
-        if (visibleFiles.size < group.files.size) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Button(
-                    onClick = onShowMore,
-                    enabled = controlsEnabled,
-                    modifier = Modifier.padding(16.dp),
-                ) {
-                    Text(stringResource(R.string.show_more))
+            if (limit < group.files.size) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Button(
+                        onClick = onShowMore,
+                        enabled = controlsEnabled,
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Text(stringResource(R.string.show_more))
+                    }
                 }
             }
-        }
         },
     )
 }
@@ -2232,6 +2398,10 @@ private fun DuplicateDetailScreen(
 @Composable
 private fun ManualOrganizeScreen(
     photos: List<PhotoMetadata>,
+    totalPhotoCount: Int,
+    motionFilter: BrowseMotionFilter,
+    deviceFilter: BrowseDeviceFilter,
+    sort: PhotoSort,
     selectedTree: TreeReference,
     thumbnailLoader: PhotoThumbnailLoader,
     gridState: LazyGridState,
@@ -2239,6 +2409,12 @@ private fun ManualOrganizeScreen(
     selectionEnabled: Boolean,
     controlsEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onMotionChanged: (BrowseMotionFilter) -> Unit,
+    onDeviceChanged: (BrowseDeviceFilter) -> Unit,
+    onSortChanged: (PhotoSort) -> Unit,
+    onResetFilters: () -> Unit,
+    onSelectVisiblePhotos: () -> Unit,
+    onDeselectVisiblePhotos: () -> Unit,
     onOpenPhoto: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2255,111 +2431,38 @@ private fun ManualOrganizeScreen(
         modifier = modifier,
         header = {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                SectionHeader(
-                    title = stringResource(R.string.manual_organize_title),
-                    supporting = stringResource(R.string.manual_organize_description),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(
+                        title = stringResource(R.string.manual_organize_title),
+                        supporting = stringResource(R.string.manual_organize_description),
+                    )
+                    MotionFilterControls(motionFilter, controlsEnabled, onMotionChanged)
+                    DeviceFilterControls(deviceFilter, controlsEnabled, onDeviceChanged)
+                    SortControls(sort, controlsEnabled, onSortChanged)
+                    TextButton(onClick = onResetFilters, enabled = controlsEnabled) {
+                        Text(stringResource(R.string.clear_filters))
+                    }
+                    Text(
+                        stringResource(R.string.filter_result_count, photos.size, totalPhotoCount),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SelectionScopeControls(
+                        visibleCount = photos.size,
+                        visibleSelectedCount = photos.count {
+                            it.documentId in selectedPhotoIds
+                        },
+                        enabled = selectionEnabled,
+                        onSelectAll = onSelectVisiblePhotos,
+                        onDeselectAll = onDeselectVisiblePhotos,
+                    )
+                }
+            }
+            if (photos.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { EmptyListText() }
             }
         },
     )
-}
-
-@Composable
-private fun PhotoDetailScreen(
-    photo: PhotoMetadata?,
-    selectedTree: TreeReference,
-    thumbnailLoader: PhotoThumbnailLoader,
-    selectedPhotoIds: Set<String>,
-    selectionEnabled: Boolean,
-    controlsEnabled: Boolean,
-    onTogglePhotoSelection: (PhotoMetadata) -> Unit,
-    onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (photo == null) {
-        CenteredMessage(modifier) { Text(stringResource(R.string.thumbnail_missing)) }
-        return
-    }
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                PhotoThumbnail(
-                    photo = photo,
-                    selectedTree = selectedTree,
-                    loader = thumbnailLoader,
-                    purpose = ThumbnailPurpose.PREVIEW,
-                    displaySize = DpSize(420.dp, 420.dp),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp),
-                )
-            }
-        }
-        item {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        photo.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        photo.relativePath,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    MetadataLine(stringResource(R.string.file_size), formatFileSize(photo.sizeBytes))
-                    MetadataLine(stringResource(R.string.resolution), formatResolution(photo))
-                    MetadataLine(stringResource(R.string.mime_type), photo.mimeType)
-                    MetadataLine(
-                        stringResource(R.string.motion_status),
-                        photo.motionPhotoStatus.displayName(),
-                    )
-                    MetadataLine(
-                        stringResource(R.string.device_origin),
-                        photo.deviceOrigin.displayName(),
-                    )
-                    MetadataLine(
-                        stringResource(R.string.captured_at),
-                        photo.capturedAt ?: stringResource(R.string.unknown),
-                    )
-                    photo.estimatedStillBytes?.let {
-                        MetadataLine(stringResource(R.string.still_part), formatFileSize(it))
-                    }
-                    photo.estimatedMotionBytes?.let {
-                        MetadataLine(stringResource(R.string.motion_part), formatFileSize(it))
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = photo.documentId in selectedPhotoIds,
-                            onCheckedChange = { onTogglePhotoSelection(photo) },
-                            enabled = selectionEnabled,
-                        )
-                        Text(stringResource(R.string.select_for_deletion))
-                    }
-                }
-            }
-        }
-        item {
-            FilledTonalButton(
-                onClick = { onRequestMotionDiagnostic(photo) },
-                enabled = controlsEnabled,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(painterResource(R.drawable.ic_diagnostics_24), contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.technical_details))
-            }
-        }
-    }
 }
 
 @Composable
@@ -2515,44 +2618,6 @@ private fun CopyResultDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )
-}
-
-@Composable
-private fun SelectionActionBar(
-    selectedCount: Int,
-    enabled: Boolean,
-    isPreparing: Boolean,
-    onClear: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                stringResource(R.string.selected_photo_count, selectedCount),
-                modifier = Modifier.weight(1f),
-                fontWeight = FontWeight.Bold,
-            )
-            TextButton(onClick = onClear, enabled = enabled) {
-                Text(stringResource(R.string.clear_selection))
-            }
-            Button(onClick = onDelete, enabled = enabled) {
-                Text(
-                    if (isPreparing) {
-                        stringResource(R.string.preparing_delete_request)
-                    } else {
-                        stringResource(R.string.delete_selected_photos)
-                    }
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -2780,7 +2845,7 @@ private fun titleFor(view: GalleryView): String = when (view) {
     GalleryView.OVERVIEW -> stringResource(R.string.inspector_title)
     GalleryView.MANUAL -> stringResource(R.string.manual_organize_title)
     GalleryView.MOTION -> stringResource(R.string.motion_photo_title)
-    GalleryView.PHOTO_DETAIL -> stringResource(R.string.photo_detail_title)
+    GalleryView.PHOTO_VIEWER -> stringResource(R.string.photo_detail_title)
     GalleryView.MOTION_DIAGNOSTIC -> stringResource(R.string.motion_diagnostic_title)
     GalleryView.COMPRESSION -> stringResource(R.string.compression_candidate_title)
     GalleryView.DUPLICATE_GROUPS -> stringResource(R.string.duplicate_overview_title)
@@ -2838,14 +2903,6 @@ private fun MotionPhotoReason.displayName(): String = when (this) {
 }
 
 @Composable
-private fun MotionStatusFilter.displayName(): String = when (this) {
-    MotionStatusFilter.ALL -> stringResource(R.string.filter_all)
-    MotionStatusFilter.MOTION -> stringResource(R.string.motion_status_motion)
-    MotionStatusFilter.UNKNOWN -> stringResource(R.string.unknown)
-    MotionStatusFilter.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
-}
-
-@Composable
 private fun yesNo(value: Boolean): String = if (value) {
     stringResource(R.string.yes)
 } else {
@@ -2894,6 +2951,7 @@ private fun PhotoCopyCategory.displayName(): String = when (this) {
     PhotoCopyCategory.MOTION_PHOTO -> stringResource(R.string.motion_photo_title)
     PhotoCopyCategory.COMPRESSION_CANDIDATE ->
         stringResource(R.string.compression_candidate_title)
+    PhotoCopyCategory.SELECTED_PHOTOS -> stringResource(R.string.selected_photos_copy_title)
 }
 
 @Composable
@@ -2958,24 +3016,32 @@ private fun DuplicateCandidates.groups(category: DuplicateCategory) = when (cate
 internal fun DuplicateCandidates.totalCandidateGroupCount(): Int =
     filenameCandidates.size + exactSizeCandidates.size + highConfidenceCandidates.size
 
-private enum class MotionStatusFilter(val status: MotionPhotoStatus?) {
-    ALL(null),
-    MOTION(MotionPhotoStatus.MOTION),
-    UNKNOWN(MotionPhotoStatus.UNKNOWN),
-    NOT_MOTION(MotionPhotoStatus.NOT_MOTION),
+private fun PhotoViewerOrigin.toGalleryView(): GalleryView = when (this) {
+    PhotoViewerOrigin.MOTION -> GalleryView.MOTION
+    PhotoViewerOrigin.COMPRESSION -> GalleryView.COMPRESSION
+    PhotoViewerOrigin.MANUAL -> GalleryView.MANUAL
+    PhotoViewerOrigin.DUPLICATE_DETAIL -> GalleryView.DUPLICATE_DETAIL
 }
+
+private data class BrowseRequest(
+    val sourceToken: String,
+    val view: GalleryView,
+    val query: PhotoBrowseQuery,
+    val duplicateCategory: DuplicateCategory,
+    val groupIndex: Int,
+    val detailLimit: Int,
+)
+
+private data class BrowseResult(
+    val request: BrowseRequest,
+    val photos: List<PhotoMetadata>,
+)
 
 private enum class DuplicateCategory {
     FILENAME,
     SIZE,
     HIGH_CONFIDENCE,
 }
-
-private data class CompressionFilter(
-    val includeOther: Boolean,
-    val includeUnknown: Boolean,
-    val thresholdMiB: Int,
-)
 
 private val THRESHOLD_CHOICES = listOf(5, 10, 25, 50)
 private val TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")

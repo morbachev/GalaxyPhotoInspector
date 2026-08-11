@@ -22,6 +22,7 @@ import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.deletion.toDeletionSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
+import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
@@ -61,6 +62,9 @@ class GalleryViewModel(
     private var copyDestinationAccess: CopyDestinationAccess? = null
     private var deletionUiWasAttached = false
     private val selectedPhotos = LinkedHashMap<String, PhotoMetadata>()
+    private var selectedPhotoBytes = 0L
+    private var indexedSnapshot: AnalysisSnapshot? = null
+    private var indexedPhotos: Map<String, PhotoMetadata> = emptyMap()
 
     fun initialize() {
         if (initialized) return
@@ -128,26 +132,100 @@ class GalleryViewModel(
     fun togglePhotoSelection(photo: PhotoMetadata) {
         val state = _uiState.value
         if (!state.canSelectForDeletion) return
-        val currentPhoto = state.snapshot?.inspection?.photos
-            ?.firstOrNull { candidate -> candidate.documentId == photo.documentId }
+        val currentPhoto = currentPhotoIndex(state)[photo.documentId]
         if (currentPhoto != photo) return
-        if (selectedPhotos.remove(photo.documentId) == null) {
-            if (selectedPhotos.size >= MAX_DELETE_REQUEST_ITEMS) {
+        val removed = selectedPhotos.remove(photo.documentId)
+        if (removed == null) {
+            if (selectedPhotos.size >= MAX_PHOTO_SELECTION_ITEMS) {
                 _uiState.update { it.copy(selectionLimitReached = true) }
                 return
             }
             selectedPhotos[photo.documentId] = photo
+            selectedPhotoBytes += photo.sizeBytes ?: 0L
+        } else {
+            selectedPhotoBytes -= removed.sizeBytes ?: 0L
         }
         selectionGeneration++
         publishSelection(selectionLimitReached = false)
     }
 
-    fun clearPhotoSelection() {
-        if (_uiState.value.allMutatingControlsLocked) return
-        if (selectedPhotos.isEmpty()) return
-        selectedPhotos.clear()
+    fun selectVisiblePhotos(photos: List<PhotoMetadata>) {
+        val state = _uiState.value
+        if (!state.canSelectForDeletion || photos.isEmpty()) return
+        val current = currentPhotoIndex(state)
+        if (photos.distinctBy(PhotoMetadata::documentId).size != photos.size ||
+            photos.any { current[it.documentId] != it }
+        ) return
+        var limitReached = false
+        photos.forEach { photo ->
+            if (photo.documentId in selectedPhotos) return@forEach
+            if (selectedPhotos.size >= MAX_PHOTO_SELECTION_ITEMS) {
+                limitReached = true
+                return@forEach
+            }
+            selectedPhotos[photo.documentId] = photo
+            selectedPhotoBytes += photo.sizeBytes ?: 0L
+        }
+        selectionGeneration++
+        publishSelection(selectionLimitReached = limitReached)
+    }
+
+    fun deselectVisiblePhotos(documentIds: Set<String>) {
+        if (!_uiState.value.canSelectForDeletion || documentIds.isEmpty()) return
+        var changed = false
+        documentIds.forEach { documentId ->
+            selectedPhotos.remove(documentId)?.let { removed ->
+                selectedPhotoBytes -= removed.sizeBytes ?: 0L
+                changed = true
+            }
+        }
+        if (!changed) return
         selectionGeneration++
         publishSelection(selectionLimitReached = false)
+    }
+
+    fun clearPhotoSelection() {
+        if (!_uiState.value.canSelectForDeletion) return
+        if (selectedPhotos.isEmpty()) return
+        clearSelectionInternal()
+        publishSelection(selectionLimitReached = false)
+    }
+
+    fun openPhotoViewer(
+        origin: PhotoViewerOrigin,
+        orderedPhotos: List<PhotoMetadata>,
+        openedPhoto: PhotoMetadata,
+    ): Boolean {
+        val state = _uiState.value
+        if (state.isAnalyzing || state.allMutatingControlsLocked || orderedPhotos.isEmpty()) {
+            return false
+        }
+        val current = currentPhotoIndex(state)
+        if (orderedPhotos.any { current[it.documentId] != it } ||
+            current[openedPhoto.documentId] != openedPhoto
+        ) return false
+        val session = PhotoViewerSession.create(
+            origin = origin,
+            orderedPhotos = orderedPhotos,
+            openedDocumentId = openedPhoto.documentId,
+        ) ?: return false
+        _uiState.update { it.copy(viewerSession = session) }
+        return true
+    }
+
+    fun updateViewerPage(page: Int) {
+        val session = _uiState.value.viewerSession ?: return
+        if (page !in session.photos.indices || page == session.currentPage) return
+        _uiState.update { state ->
+            if (state.viewerSession !== session) state else {
+                state.copy(viewerSession = session.moveTo(page))
+            }
+        }
+    }
+
+    fun closePhotoViewer() {
+        if (_uiState.value.allMutatingControlsLocked) return
+        _uiState.update { it.copy(viewerSession = null) }
     }
 
     fun beginDeletion(): DeletionSelectionSnapshot? {
@@ -157,7 +235,8 @@ class GalleryViewModel(
             state.isAnalyzing ||
             state.copyPhase != CopyPhase.IDLE ||
             state.deletionPhase != DeletionPhase.IDLE ||
-            selectedPhotos.isEmpty()
+            selectedPhotos.isEmpty() ||
+            selectedPhotos.size > MAX_DELETE_REQUEST_ITEMS
         ) {
             return null
         }
@@ -340,6 +419,27 @@ class GalleryViewModel(
             .sortedByDescending { it.sizeBytes ?: -1L }
             .toList()
         prepareCopy(PhotoCopyCategory.COMPRESSION_CANDIDATE, photos)
+    }
+
+    fun requestSelectedMotionPhotoCopy(visibleDocumentIds: List<String>) {
+        prepareSelectedCopy(
+            category = PhotoCopyCategory.MOTION_PHOTO,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { it.motionPhotoStatus == MotionPhotoStatus.MOTION }
+    }
+
+    fun requestSelectedCompressionCopy(visibleDocumentIds: List<String>) {
+        prepareSelectedCopy(
+            category = PhotoCopyCategory.COMPRESSION_CANDIDATE,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { true }
+    }
+
+    fun requestSelectedPhotoCopy(visibleDocumentIds: List<String>) {
+        prepareSelectedCopy(
+            category = PhotoCopyCategory.SELECTED_PHOTOS,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { true }
     }
 
     fun confirmCopy() {
@@ -575,6 +675,7 @@ class GalleryViewModel(
         _uiState.update {
             it.copy(
                 selectedPhotoIds = selectedPhotos.keys.toSet(),
+                selectedPhotoBytes = selectedPhotoBytes,
                 selectionLimitReached = selectionLimitReached,
                 deletionOutcome = null,
             )
@@ -590,6 +691,7 @@ class GalleryViewModel(
         _uiState.update {
             it.copy(
                 selectedPhotoIds = selectedPhotos.keys.toSet(),
+                selectedPhotoBytes = selectedPhotoBytes,
                 selectionLimitReached = false,
                 deletionOutcome = outcome,
                 deletionPhase = DeletionPhase.IDLE,
@@ -599,7 +701,22 @@ class GalleryViewModel(
 
     private fun clearSelectionInternal() {
         selectedPhotos.clear()
+        selectedPhotoBytes = 0L
         selectionGeneration++
+    }
+
+    private fun currentPhotoIndex(state: GalleryUiState): Map<String, PhotoMetadata> {
+        val snapshot = state.snapshot
+        if (snapshot == null) {
+            indexedSnapshot = null
+            indexedPhotos = emptyMap()
+            return indexedPhotos
+        }
+        if (indexedSnapshot !== snapshot) {
+            indexedSnapshot = snapshot
+            indexedPhotos = snapshot.inspection.photos.associateBy(PhotoMetadata::documentId)
+        }
+        return indexedPhotos
     }
 
     private fun currentCopyableSnapshot() = _uiState.value.takeIf { state ->
@@ -654,6 +771,32 @@ class GalleryViewModel(
                 copyCancellationRequested = false,
             )
         }
+    }
+
+    private fun prepareSelectedCopy(
+        category: PhotoCopyCategory,
+        visibleDocumentIds: List<String>,
+        eligible: (PhotoMetadata) -> Boolean,
+    ) {
+        val state = _uiState.value
+        if (visibleDocumentIds.isEmpty() ||
+            visibleDocumentIds.distinct().size != visibleDocumentIds.size
+        ) {
+            _uiState.update { it.copy(copyError = CopyError.NO_ELIGIBLE_PHOTOS) }
+            return
+        }
+        val current = currentPhotoIndex(state)
+        if (visibleDocumentIds.any { it !in current }) {
+            _uiState.update { it.copy(copyError = CopyError.COPY_FAILED) }
+            return
+        }
+        val selectedSnapshot = selectedPhotos.toMap()
+        val photos = visibleDocumentIds.mapNotNull { documentId ->
+            val selected = selectedSnapshot[documentId] ?: return@mapNotNull null
+            val currentPhoto = current[documentId]
+            selected.takeIf { currentPhoto == selected && eligible(selected) }
+        }
+        prepareCopy(category, photos)
     }
 
     private fun discardCopyPreparation() {
@@ -721,6 +864,8 @@ class GalleryViewModel(
         }
     }
 }
+
+internal const val MAX_PHOTO_SELECTION_ITEMS = 10_000
 
 private data class ActiveDeletion(
     val selection: DeletionSelectionSnapshot,

@@ -4,7 +4,7 @@ internal enum class GalleryView {
     OVERVIEW,
     MANUAL,
     MOTION,
-    PHOTO_DETAIL,
+    PHOTO_VIEWER,
     MOTION_DIAGNOSTIC,
     COMPRESSION,
     DUPLICATE_GROUPS,
@@ -18,8 +18,8 @@ internal fun GalleryView.backDestination(
 ): GalleryView {
     if (deletionControlsLocked) return this
     return when (this) {
-        GalleryView.MOTION_DIAGNOSTIC -> GalleryView.PHOTO_DETAIL
-        GalleryView.PHOTO_DETAIL -> photoDetailReturn
+        GalleryView.MOTION_DIAGNOSTIC -> GalleryView.PHOTO_VIEWER
+        GalleryView.PHOTO_VIEWER -> photoDetailReturn
         GalleryView.DUPLICATE_DETAIL -> GalleryView.DUPLICATE_GROUPS
         GalleryView.MANUAL,
         GalleryView.MOTION,

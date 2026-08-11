@@ -91,7 +91,7 @@ internal fun PhotoGridCard(
     onOpenPhoto: (PhotoMetadata) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val selectionDescription = stringResource(R.string.select_for_deletion)
+    val selectionDescription = stringResource(R.string.select_photo_for_actions)
     Card(
         onClick = { onOpenPhoto(photo) },
         enabled = controlsEnabled,

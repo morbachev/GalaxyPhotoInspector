@@ -28,7 +28,7 @@ class GalleryNavigationTest {
     fun photoDetailReturnsToItsOriginAndDiagnosticReturnsThroughDetail() {
         val detail = GalleryView.MOTION_DIAGNOSTIC.backDestination(false)
 
-        assertEquals(GalleryView.PHOTO_DETAIL, detail)
+        assertEquals(GalleryView.PHOTO_VIEWER, detail)
         assertEquals(
             GalleryView.MOTION,
             detail.backDestination(false, photoDetailReturn = GalleryView.MOTION),

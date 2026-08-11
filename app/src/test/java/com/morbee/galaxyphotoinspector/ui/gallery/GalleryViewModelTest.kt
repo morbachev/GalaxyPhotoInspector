@@ -37,6 +37,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -398,6 +399,129 @@ class GalleryViewModelTest {
 
         assertEquals(listOf(motion.documentId), executedPlan?.photos?.map { it.documentId })
         assertFalse(executedPlan?.photos.orEmpty().any { it.documentId == unknown.documentId })
+    }
+
+    @Test
+    fun visibleSelectionUsesSharedIdentitySetAndIncrementalByteSummary() = runTest {
+        setMainDispatcher()
+        val first = photo("first").copy(sizeBytes = 10L)
+        val second = photo("second").copy(sizeBytes = 20L)
+        val third = photo("third").copy(sizeBytes = 30L)
+        val viewModel = currentViewModel(first, second, third)
+
+        viewModel.selectVisiblePhotos(listOf(first, second))
+
+        assertEquals(setOf(first.documentId, second.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(30L, viewModel.uiState.value.selectedPhotoBytes)
+
+        viewModel.deselectVisiblePhotos(setOf(first.documentId, third.documentId))
+
+        assertEquals(setOf(second.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(20L, viewModel.uiState.value.selectedPhotoBytes)
+    }
+
+    @Test
+    fun viewerKeepsGridOrderAndSharesSelectionWithGridState() = runTest {
+        setMainDispatcher()
+        val first = photo("first")
+        val second = photo("second")
+        val third = photo("third")
+        val viewModel = currentViewModel(first, second, third)
+        val gridOrder = listOf(third, first, second)
+
+        assertTrue(viewModel.openPhotoViewer(PhotoViewerOrigin.MANUAL, gridOrder, first))
+        assertEquals(1, viewModel.uiState.value.viewerSession?.currentPage)
+        assertEquals(
+            gridOrder.map(PhotoMetadata::documentId),
+            viewModel.uiState.value.viewerSession?.photos?.map(PhotoMetadata::documentId),
+        )
+
+        viewModel.updateViewerPage(2)
+        viewModel.togglePhotoSelection(second)
+
+        assertEquals(second.documentId, viewModel.uiState.value.viewerSession?.currentPhoto?.documentId)
+        assertEquals(setOf(second.documentId), viewModel.uiState.value.selectedPhotoIds)
+    }
+
+    @Test
+    fun selectedCopyPlanContainsOnlySelectedPhotosStillVisibleAtRequestTime() = runTest {
+        setMainDispatcher()
+        val photos = List(100) { photo("photo-$it") }
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        val selected = listOf(photos[2], photos[17], photos[41], photos[99])
+        viewModel.selectVisiblePhotos(selected)
+        val visibleIds = photos.take(50).map(PhotoMetadata::documentId)
+
+        viewModel.requestSelectedCompressionCopy(visibleIds)
+
+        val plan = requireNotNull(viewModel.uiState.value.pendingCopyPlan)
+        assertEquals(
+            listOf("photo-2", "photo-17", "photo-41"),
+            plan.photos.map { it.documentId },
+        )
+        assertFalse(plan.photos.any { it.documentId == "photo-99" })
+
+        viewModel.togglePhotoSelection(photos[2])
+        assertSame(plan, viewModel.uiState.value.pendingCopyPlan)
+        assertEquals(3, plan.photos.size)
+    }
+
+    @Test
+    fun selectedMotionCopyExcludesUnknownEvenWhenExplicitlySelected() = runTest {
+        setMainDispatcher()
+        val motion = photo("motion").copy(motionPhotoStatus = MotionPhotoStatus.MOTION)
+        val unknown = photo("unknown").copy(motionPhotoStatus = MotionPhotoStatus.UNKNOWN)
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(motion, unknown)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.selectVisiblePhotos(listOf(motion, unknown))
+
+        viewModel.requestSelectedMotionPhotoCopy(listOf(unknown.documentId, motion.documentId))
+
+        assertEquals(
+            listOf(motion.documentId),
+            viewModel.uiState.value.pendingCopyPlan?.photos?.map { it.documentId },
+        )
+    }
+
+    @Test
+    fun tenThousandSelectedMetadataRowsRemainBoundedAndCannotBypassDeleteBatchLimit() = runTest {
+        setMainDispatcher()
+        val photos = List(MAX_PHOTO_SELECTION_ITEMS) { index ->
+            photo("photo-$index").copy(sizeBytes = index.toLong())
+        }
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+
+        viewModel.selectVisiblePhotos(photos)
+
+        assertEquals(MAX_PHOTO_SELECTION_ITEMS, viewModel.uiState.value.selectedPhotoIds.size)
+        assertEquals(photos.sumOf { it.sizeBytes ?: 0L }, viewModel.uiState.value.selectedPhotoBytes)
+        assertFalse(viewModel.uiState.value.canDeleteSelection)
+        assertNull(viewModel.beginDeletion())
     }
 
     @Test

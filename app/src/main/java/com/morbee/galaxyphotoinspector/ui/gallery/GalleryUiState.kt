@@ -4,6 +4,7 @@ import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyProgress
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
+import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
@@ -18,6 +19,7 @@ data class GalleryUiState(
     val error: GalleryError? = null,
     val wasCancelled: Boolean = false,
     val selectedPhotoIds: Set<String> = emptySet(),
+    val selectedPhotoBytes: Long = 0L,
     val selectionLimitReached: Boolean = false,
     val deletionOutcome: DeletionOutcome? = null,
     val analysisResultOrigin: AnalysisResultOrigin? = null,
@@ -29,6 +31,7 @@ data class GalleryUiState(
     val copyResult: PhotoCopyResult? = null,
     val copyError: CopyError? = null,
     val copyCancellationRequested: Boolean = false,
+    val viewerSession: PhotoViewerSession? = null,
 ) {
     val deletionControlsLocked: Boolean
         get() = deletionPhase != DeletionPhase.IDLE
@@ -43,6 +46,13 @@ data class GalleryUiState(
         get() = analysisResultOrigin == AnalysisResultOrigin.CURRENTLY_SCANNED &&
             !isAnalyzing &&
             !allMutatingControlsLocked
+
+    val canDeleteSelection: Boolean
+        get() = canSelectForDeletion && selectedPhotoIds.isNotEmpty() &&
+            selectedPhotoIds.size <= MAX_DELETE_REQUEST_ITEMS
+
+    val deleteSelectionExceedsBatchLimit: Boolean
+        get() = selectedPhotoIds.size > MAX_DELETE_REQUEST_ITEMS
 
     val canPrepareCopy: Boolean
         get() = analysisResultOrigin == AnalysisResultOrigin.CURRENTLY_SCANNED &&

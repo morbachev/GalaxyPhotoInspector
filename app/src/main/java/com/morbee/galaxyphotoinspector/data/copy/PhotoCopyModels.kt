@@ -7,6 +7,7 @@ import java.util.Collections
 enum class PhotoCopyCategory {
     MOTION_PHOTO,
     COMPRESSION_CANDIDATE,
+    SELECTED_PHOTOS,
 }
 
 data class CompressionCopyCriteria(
