@@ -3,19 +3,19 @@ package com.morbee.galaxyphotoinspector.data.copy
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
-import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import com.morbee.galaxyphotoinspector.data.concurrency.executeCancellableContentResolverCall
 import com.morbee.galaxyphotoinspector.data.saf.isSupportedLocalTreeUri
 import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
 /** The only production component that creates and writes destination photo copies. */
@@ -23,7 +23,7 @@ class PhotoCopyCoordinator(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PhotoCopyExecutor, CopyTreeRelationValidator {
-    private val gateway = AndroidPhotoCopyGateway(context.applicationContext)
+    private val gateway = AndroidPhotoCopyGateway(context.applicationContext, ioDispatcher)
     private val pipeline = PhotoCopyPipeline(gateway)
 
     override suspend fun execute(
@@ -46,7 +46,10 @@ class PhotoCopyCoordinator(
     }
 }
 
-private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
+private class AndroidPhotoCopyGateway(
+    context: Context,
+    private val ioDispatcher: CoroutineDispatcher,
+) : PhotoCopyGateway {
     private val applicationContext = context.applicationContext
     private val resolver = applicationContext.contentResolver
     private val activeCreatedUris = HashSet<String>()
@@ -85,7 +88,22 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
                 childTreeUri,
                 child.documentId,
             )
-            DocumentsContract.isChildDocument(resolver, parentDocumentUri, childDocumentUri)
+            val parentExists = documentExists(parentDocumentUri, parent.documentId)
+            val childExists = documentExists(childDocumentUri, child.documentId)
+            if (parentExists != true || childExists != true) {
+                ChildDocumentRelation.UNKNOWN
+            } else {
+                val isChild = executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+                        _, isCancelled ->
+                    if (isCancelled()) throw CancellationException("Tree validation cancelled.")
+                    DocumentsContract.isChildDocument(
+                        resolver,
+                        parentDocumentUri,
+                        childDocumentUri,
+                    )
+                }
+                if (isChild) ChildDocumentRelation.YES else ChildDocumentRelation.NO
+            }
         }
         return evaluator.evaluate(
             source = CopyTreeEndpoint(sourceAuthority, sourceUri.toString(), exactSourceId),
@@ -109,12 +127,12 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
         query(
             uri = childrenUri,
             projection = DESTINATION_LIST_PROJECTION,
-        ) { cursor ->
+        ) { cursor, checkpoint ->
             val entries = ArrayList<DestinationEntry>()
             var row = 0
             while (cursor.moveToNext()) {
                 if (row % QUERY_CANCELLATION_INTERVAL == 0) {
-                    currentCoroutineContext().ensureActive()
+                    checkpoint()
                 }
                 row++
                 if (row > MAX_DESTINATION_ENTRIES) return@query null
@@ -147,7 +165,7 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
         ) {
             return null
         }
-        query(documentUri, SOURCE_PROJECTION) { cursor ->
+        query(documentUri, SOURCE_PROJECTION) { cursor, _ ->
             if (!cursor.moveToFirst()) return@query null
             val source = CurrentCopySource(
                 documentId = cursor.requiredString(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
@@ -195,7 +213,7 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
             displayName = displayName,
         )
         val current = try {
-            query(createdUri, CREATED_PROJECTION) { cursor ->
+            query(createdUri, CREATED_PROJECTION) { cursor, _ ->
                 if (!cursor.moveToFirst()) return@query null
                 val id = cursor.requiredString(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val name = cursor.requiredString(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -274,7 +292,7 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
         currentCoroutineContext().ensureActive()
         if (destination.documentUri !in activeCreatedUris) return null
         val uri = Uri.parse(destination.documentUri)
-        val size = query(uri, CREATED_PROJECTION) { cursor ->
+        val size = query(uri, CREATED_PROJECTION) { cursor, _ ->
             if (!cursor.moveToFirst()) return@query null
             val id = cursor.requiredString(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val displayName = cursor.requiredString(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -345,38 +363,45 @@ private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
     }
 
     private suspend fun openDescriptor(uri: Uri, mode: String): ParcelFileDescriptor? {
-        val operationContext = currentCoroutineContext()
-        operationContext.ensureActive()
-        val signal = CancellationSignal()
-        val handle = operationContext[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) signal.cancel()
-        }
-        return try {
+        return executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+                signal, isCancelled ->
+            if (isCancelled()) throw CancellationException("File open cancelled.")
             resolver.openFileDescriptor(uri, mode, signal)
-        } finally {
-            handle?.dispose()
         }
     }
 
     private suspend fun <T> query(
         uri: Uri,
         projection: Array<String>,
-        read: suspend (Cursor) -> T,
+        read: (Cursor, checkpoint: () -> Unit) -> T,
     ): T? {
-        val operationContext = currentCoroutineContext()
-        operationContext.ensureActive()
-        val signal = CancellationSignal()
-        val handle = operationContext[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) signal.cancel()
-        }
-        return try {
-            resolver.query(uri, projection, null, null, null, signal)?.use { cursor ->
-                operationContext.ensureActive()
-                read(cursor)
+        return executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+                signal, isCancelled ->
+            val checkpoint = {
+                if (isCancelled()) throw CancellationException("Provider query cancelled.")
             }
-        } finally {
-            handle?.dispose()
+            resolver.query(uri, projection, null, null, null, signal)?.use { cursor ->
+                checkpoint()
+                read(cursor, checkpoint)
+            }
         }
+    }
+
+    private suspend fun documentExists(uri: Uri, expectedDocumentId: String): Boolean? = try {
+        query(
+            uri = uri,
+            projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+        ) { cursor, _ ->
+            if (!cursor.moveToFirst()) return@query null
+            val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            if (index < 0 || cursor.isNull(index)) return@query null
+            val matches = cursor.getString(index) == expectedDocumentId
+            if (cursor.moveToNext()) null else matches
+        }
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (_: Exception) {
+        null
     }
 }
 

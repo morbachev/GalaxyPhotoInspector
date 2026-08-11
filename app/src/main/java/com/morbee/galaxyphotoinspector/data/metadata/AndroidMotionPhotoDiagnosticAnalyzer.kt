@@ -12,14 +12,12 @@ import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoDiagnostic
 import com.morbee.galaxyphotoinspector.domain.model.MotionXmpSourceInfo
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
+import com.morbee.galaxyphotoinspector.data.concurrency.executeCancellableContentResolverCall
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asExecutor
 
 /** Reads only the selected document, its public provider row, and siblings inside the selected tree. */
 class AndroidMotionPhotoDiagnosticAnalyzer(
@@ -34,14 +32,13 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
     override suspend fun diagnose(
         photo: PhotoMetadata,
         selectedTree: TreeReference,
-    ): MotionPhotoDiagnostic = withContext(ioDispatcher) {
-        val operationContext = currentCoroutineContext()
-        operationContext.ensureActive()
-        val cancellationSignal = CancellationSignal()
-        val cancellationHandle = operationContext[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) cancellationSignal.cancel()
+    ): MotionPhotoDiagnostic = executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+            cancellationSignal, isCancelled ->
+        val checkpoint = {
+            if (isCancelled()) throw CancellationException("Motion Photo diagnosis cancelled.")
         }
         try {
+            checkpoint()
             val uri = Uri.parse(photo.documentUri)
             val treeUri = Uri.parse(selectedTree.value)
             if (!isDiagnosticDocumentInsideSelectedTree(treeUri, uri, photo.documentId)) {
@@ -58,7 +55,6 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                 val reader = DiagnosticRandomAccessReader { offset, count ->
                     readAt(fileDescriptor, offset, count)
                 }
-                val checkpoint = { operationContext.ensureActive() }
                 val actualSize = runCatching { Os.fstat(fileDescriptor).st_size }
                     .getOrNull()
                     ?.takeIf { it > 0L }
@@ -255,8 +251,6 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
             }
         } catch (exception: android.os.OperationCanceledException) {
             throw CancellationException("Motion Photo diagnosis was cancelled.", exception)
-        } finally {
-            cancellationHandle?.dispose()
         }
     }
 

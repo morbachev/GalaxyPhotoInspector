@@ -13,15 +13,14 @@ import android.util.Size
 import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import com.morbee.galaxyphotoinspector.data.saf.isSupportedLocalTreeUri
+import com.morbee.galaxyphotoinspector.data.concurrency.executeCancellableContentResolverCall
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.asExecutor
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Local SAF-only thumbnail loader. It never opens a writable descriptor or persists pixels. */
 @Suppress("DEPRECATION")
@@ -35,10 +34,12 @@ class AndroidPhotoThumbnailLoader(
         maximumWeight = THUMBNAIL_MEMORY_CACHE_BYTES,
         weigh = { bitmap -> bitmap.allocationByteCount.toLong() },
     )
+    private val source = AndroidThumbnailSource(resolver, ioDispatcher)
     private val coordinator = ThumbnailLoadCoordinator(
-        source = AndroidThumbnailSource(resolver, ioDispatcher),
+        source = source,
         cache = cache,
     )
+    private val closed = AtomicBoolean(false)
 
     init {
         applicationContext.registerComponentCallbacks(this)
@@ -48,6 +49,13 @@ class AndroidPhotoThumbnailLoader(
         coordinator.load(request)
 
     override fun clearMemory() = coordinator.clearMemory()
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        applicationContext.unregisterComponentCallbacks(this)
+        source.close()
+        coordinator.clearMemory()
+    }
 
     override fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
@@ -66,37 +74,48 @@ private class AndroidThumbnailSource(
     private val resolver: ContentResolver,
     private val ioDispatcher: CoroutineDispatcher,
 ) : ThumbnailSource<Bitmap> {
+    private val requests = PendingRequestRegistry<CancellationSignal>(CancellationSignal::cancel)
+
     override suspend fun load(
         request: PhotoThumbnailRequest,
-    ): ThumbnailSourceResult<Bitmap> = withContext(ioDispatcher) {
-        currentCoroutineContext().ensureActive()
+    ): ThumbnailSourceResult<Bitmap> {
         val identity = request.identity
         val treeUri = identity.selectedTreeUri.toUri()
         val documentUri = identity.documentUri.toUri()
         if (!isExactSelectedDocument(treeUri, documentUri, identity)) {
-            return@withContext ThumbnailSourceResult.Failed(ThumbnailFailureReason.INVALID_SCOPE)
+            return ThumbnailSourceResult.Failed(ThumbnailFailureReason.INVALID_SCOPE)
         }
         val signal = CancellationSignal()
-        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) signal.cancel()
+        if (!requests.register(signal)) {
+            return ThumbnailSourceResult.Failed(ThumbnailFailureReason.UNAVAILABLE)
         }
-        try {
-            val current = queryCurrentDocument(documentUri, signal)
-                ?: return@withContext ThumbnailSourceResult.Failed(ThumbnailFailureReason.MISSING)
-            if (!current.matches(identity)) {
-                return@withContext ThumbnailSourceResult.Failed(ThumbnailFailureReason.STALE_SOURCE)
-            }
-            currentCoroutineContext().ensureActive()
-            val bitmap = resolver.loadThumbnail(
-                documentUri,
-                Size(request.requestedSize.width, request.requestedSize.height),
-                signal,
-            )
-            val bounded = bitmap.boundedTo(request.requestedSize)
-                ?: return@withContext ThumbnailSourceResult.Failed(
-                    ThumbnailFailureReason.UNAVAILABLE
+        return try {
+            executeCancellableContentResolverCall(
+                executor = ioDispatcher.asExecutor(),
+                signal = signal,
+            ) { cancellationSignal, isCancelled ->
+                if (isCancelled()) throw CancellationException("Thumbnail request cancelled.")
+                val current = queryCurrentDocument(documentUri, cancellationSignal)
+                    ?: return@executeCancellableContentResolverCall ThumbnailSourceResult.Failed(
+                        ThumbnailFailureReason.MISSING
+                    )
+                if (!current.matches(identity)) {
+                    return@executeCancellableContentResolverCall ThumbnailSourceResult.Failed(
+                        ThumbnailFailureReason.STALE_SOURCE
+                    )
+                }
+                if (isCancelled()) throw CancellationException("Thumbnail request cancelled.")
+                val bitmap = resolver.loadThumbnail(
+                    documentUri,
+                    Size(request.requestedSize.width, request.requestedSize.height),
+                    cancellationSignal,
                 )
-            ThumbnailSourceResult.Loaded(bounded)
+                val bounded = bitmap.boundedTo(request.requestedSize)
+                    ?: return@executeCancellableContentResolverCall ThumbnailSourceResult.Failed(
+                        ThumbnailFailureReason.UNAVAILABLE
+                    )
+                ThumbnailSourceResult.Loaded(bounded)
+            }
         } catch (exception: OperationCanceledException) {
             throw CancellationException("Thumbnail request cancelled.", exception)
         } catch (_: FileNotFoundException) {
@@ -112,9 +131,11 @@ private class AndroidThumbnailSource(
         } catch (_: Exception) {
             ThumbnailSourceResult.Failed(ThumbnailFailureReason.UNAVAILABLE)
         } finally {
-            handle?.dispose()
+            requests.unregister(signal)
         }
     }
+
+    fun close() = requests.close()
 
     private fun queryCurrentDocument(
         uri: Uri,

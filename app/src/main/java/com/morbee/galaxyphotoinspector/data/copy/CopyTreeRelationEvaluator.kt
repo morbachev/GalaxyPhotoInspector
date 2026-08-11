@@ -7,8 +7,13 @@ internal data class CopyTreeEndpoint(
 )
 
 internal fun interface ChildDocumentRelationQuery {
-    suspend fun isChild(parent: CopyTreeEndpoint, child: CopyTreeEndpoint): Boolean
+    suspend fun isChild(
+        parent: CopyTreeEndpoint,
+        child: CopyTreeEndpoint,
+    ): ChildDocumentRelation
 }
+
+internal enum class ChildDocumentRelation { YES, NO, UNKNOWN }
 
 /** Uses exact provider/volume identity plus provider answers; it performs no ID normalization. */
 internal class CopyTreeRelationEvaluator(
@@ -30,12 +35,15 @@ internal class CopyTreeRelationEvaluator(
             ?: return CopyTreeRelation.UNKNOWN
         if (sourceVolume != destinationVolume) return CopyTreeRelation.DISJOINT
         return try {
-            when {
-                childQuery.isChild(source, destination) ->
-                    CopyTreeRelation.SOURCE_CONTAINS_DESTINATION
-                childQuery.isChild(destination, source) ->
-                    CopyTreeRelation.DESTINATION_CONTAINS_SOURCE
-                else -> CopyTreeRelation.DISJOINT
+            when (childQuery.isChild(source, destination)) {
+                ChildDocumentRelation.YES -> CopyTreeRelation.SOURCE_CONTAINS_DESTINATION
+                ChildDocumentRelation.UNKNOWN -> CopyTreeRelation.UNKNOWN
+                ChildDocumentRelation.NO -> when (childQuery.isChild(destination, source)) {
+                    ChildDocumentRelation.YES ->
+                        CopyTreeRelation.DESTINATION_CONTAINS_SOURCE
+                    ChildDocumentRelation.NO -> CopyTreeRelation.DISJOINT
+                    ChildDocumentRelation.UNKNOWN -> CopyTreeRelation.UNKNOWN
+                }
             }
         } catch (_: Exception) {
             CopyTreeRelation.UNKNOWN

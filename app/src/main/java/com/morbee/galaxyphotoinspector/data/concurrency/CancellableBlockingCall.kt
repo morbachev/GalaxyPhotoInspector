@@ -40,9 +40,9 @@ internal suspend fun <T> executeCancellableBlocking(
 /** Bridges coroutine cancellation to Android's signal at cancellation request time. */
 internal suspend fun <T> executeCancellableContentResolverCall(
     executor: Executor,
+    signal: CancellationSignal = CancellationSignal(),
     block: (signal: CancellationSignal, isCancelled: () -> Boolean) -> T,
 ): T {
-    val signal = CancellationSignal()
     return executeCancellableBlocking(
         call = object : CancellableBlockingCall<T> {
             override fun execute(isCancelled: () -> Boolean): T = block(signal, isCancelled)

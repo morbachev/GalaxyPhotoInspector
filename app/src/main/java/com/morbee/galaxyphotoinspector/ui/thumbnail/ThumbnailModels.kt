@@ -57,6 +57,8 @@ interface PhotoThumbnailLoader {
     suspend fun load(request: PhotoThumbnailRequest): ThumbnailResult<Bitmap>
 
     fun clearMemory()
+
+    fun close() = Unit
 }
 
 fun PhotoMetadata.thumbnailIdentity(tree: TreeReference): PhotoThumbnailIdentity =

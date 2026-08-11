@@ -68,4 +68,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        photoThumbnailLoader.close()
+        super.onDestroy()
+    }
 }

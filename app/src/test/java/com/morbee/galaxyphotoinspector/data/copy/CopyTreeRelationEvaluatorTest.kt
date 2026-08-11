@@ -8,7 +8,10 @@ class CopyTreeRelationEvaluatorTest {
     @Test
     fun sameTreeIsRejectedWithoutProviderQuery() = runTest {
         var calls = 0
-        val evaluator = CopyTreeRelationEvaluator { _, _ -> calls++; false }
+        val evaluator = CopyTreeRelationEvaluator { _, _ ->
+            calls++
+            ChildDocumentRelation.NO
+        }
 
         val relation = evaluator.evaluate(endpoint("primary:DCIM"), endpoint("primary:DCIM"))
 
@@ -21,10 +24,18 @@ class CopyTreeRelationEvaluatorTest {
         val source = endpoint("primary:DCIM")
         val destination = endpoint("primary:DCIM/Export")
         val sourceParent = CopyTreeRelationEvaluator { parent, child ->
-            parent == source && child == destination
+            if (parent == source && child == destination) {
+                ChildDocumentRelation.YES
+            } else {
+                ChildDocumentRelation.NO
+            }
         }
         val destinationParent = CopyTreeRelationEvaluator { parent, child ->
-            parent == destination && child == source
+            if (parent == destination && child == source) {
+                ChildDocumentRelation.YES
+            } else {
+                ChildDocumentRelation.NO
+            }
         }
 
         assertEquals(
@@ -40,7 +51,10 @@ class CopyTreeRelationEvaluatorTest {
     @Test
     fun siblingTreesAreDisjointOnlyAfterBothProviderChecks() = runTest {
         var calls = 0
-        val evaluator = CopyTreeRelationEvaluator { _, _ -> calls++; false }
+        val evaluator = CopyTreeRelationEvaluator { _, _ ->
+            calls++
+            ChildDocumentRelation.NO
+        }
 
         val relation = evaluator.evaluate(
             endpoint("primary:DCIM/Camera"),
@@ -54,7 +68,10 @@ class CopyTreeRelationEvaluatorTest {
     @Test
     fun differentExactVolumesAreDisjointWithoutLexicalFallback() = runTest {
         var calls = 0
-        val evaluator = CopyTreeRelationEvaluator { _, _ -> calls++; false }
+        val evaluator = CopyTreeRelationEvaluator { _, _ ->
+            calls++
+            ChildDocumentRelation.NO
+        }
 
         val relation = evaluator.evaluate(endpoint("primary:DCIM"), endpoint("1234-ABCD:Export"))
 
@@ -78,11 +95,28 @@ class CopyTreeRelationEvaluatorTest {
     }
 
     @Test
+    fun providerUnknownNeverBecomesDisjoint() = runTest {
+        var calls = 0
+        val evaluator = CopyTreeRelationEvaluator { _, _ ->
+            calls++
+            ChildDocumentRelation.UNKNOWN
+        }
+
+        val relation = evaluator.evaluate(
+            endpoint("primary:DCIM/Camera"),
+            endpoint("primary:Pictures/Export"),
+        )
+
+        assertEquals(CopyTreeRelation.UNKNOWN, relation)
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun whitespaceAndTrailingSlashAreNotCanonicalized() = runTest {
         val seen = mutableListOf<Pair<String, String>>()
         val evaluator = CopyTreeRelationEvaluator { parent, child ->
             seen += parent.documentId to child.documentId
-            false
+            ChildDocumentRelation.NO
         }
 
         val relation = evaluator.evaluate(

@@ -5,18 +5,18 @@ import android.content.Context
 import android.content.IntentSender
 import android.database.Cursor
 import android.net.Uri
-import android.os.CancellationSignal
 import android.provider.BaseColumns
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.morbee.galaxyphotoinspector.data.saf.isSupportedLocalTreeUri
+import com.morbee.galaxyphotoinspector.data.concurrency.executeCancellableContentResolverCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.withContext
 
 /**
@@ -29,7 +29,7 @@ class PhotoDeletionCoordinator(
 ) {
     private val applicationContext = context.applicationContext
     private val validator = PhotoDeletionTransactionValidator(
-        AndroidCurrentPhotoIdentitySource(applicationContext),
+        AndroidCurrentPhotoIdentitySource(applicationContext, ioDispatcher),
     )
 
     suspend fun prepare(
@@ -84,6 +84,7 @@ class PhotoDeletionCoordinator(
 
 private class AndroidCurrentPhotoIdentitySource(
     context: Context,
+    private val ioDispatcher: CoroutineDispatcher,
 ) : CurrentPhotoIdentitySource {
     private val applicationContext = context.applicationContext
     private val contentResolver = applicationContext.contentResolver
@@ -179,13 +180,9 @@ private class AndroidCurrentPhotoIdentitySource(
         projection: Array<String>,
         read: (Cursor) -> T,
     ): T? {
-        val operationContext = currentCoroutineContext()
-        operationContext.ensureActive()
-        val cancellationSignal = CancellationSignal()
-        val cancellationHandle = operationContext[Job]?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) cancellationSignal.cancel()
-        }
-        return try {
+        return executeCancellableContentResolverCall(ioDispatcher.asExecutor()) {
+                cancellationSignal, isCancelled ->
+            if (isCancelled()) throw CancellationException("Deletion validation cancelled.")
             contentResolver.query(
                 uri,
                 projection,
@@ -194,13 +191,11 @@ private class AndroidCurrentPhotoIdentitySource(
                 null,
                 cancellationSignal,
             )?.use { cursor ->
-                operationContext.ensureActive()
+                if (isCancelled()) throw CancellationException("Deletion validation cancelled.")
                 if (!cursor.moveToFirst()) return@use null
                 val value = read(cursor)
                 if (cursor.moveToNext()) null else value
             }
-        } finally {
-            cancellationHandle?.dispose()
         }
     }
 }
