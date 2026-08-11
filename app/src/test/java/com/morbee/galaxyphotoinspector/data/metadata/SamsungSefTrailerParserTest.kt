@@ -118,9 +118,19 @@ class SamsungSefTrailerParserTest {
         val unknown = parse(
             sefFile(Entry(0x0a30, "MotionPhoto_Data", byteArrayOf(1, 2, 3, 4, 5)))
         )
+        val unprovenMpv3Reference = parse(
+            sefFile(
+                Entry(
+                    0x0a30,
+                    "MotionPhoto_Data",
+                    "mpv3".encodeToByteArray() + be32(4) + be32(16),
+                )
+            )
+        )
 
         assertEquals(SamsungMotionDataFormat.UNKNOWN, truncated.motionData.format)
         assertEquals(SamsungMotionDataFormat.UNKNOWN, unknown.motionData.format)
+        assertEquals(SamsungMotionDataFormat.UNKNOWN, unprovenMpv3Reference.motionData.format)
     }
 
     @Test

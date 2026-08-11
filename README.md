@@ -23,7 +23,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy investigation」に分離する。Samsung側は証拠収集専用で、SEFT構造や動画領域まで確認できてもproduction判定は必ず `UNKNOWN` のままとする。
 - JPEG末尾8 byteの `size + SEFT` footerから逆算した範囲だけをSamsung SEF候補として読み、`SEFH + version + entry count + 12 byte directory entries` と各data recordをlittle-endianで整合確認する。単なるmagic検索ではSEFT entryを確定しない。
 - Samsung entryのうち `0x0BA1 PhotoEditor_Re_Edit_Data`、`0x0A30 MotionPhoto_Data`、`0x0A31 MotionPhoto_Version` を優先診断する。PhotoEditor payloadはraw表示せず、限定したMotion関連keyの有無だけを示す。
-- `MotionPhoto_Data` は、12 byteの`mpv2`/`mpv3`参照情報またはpayload自身に埋め込まれた動画候補として分ける。offset/sizeを検証した範囲だけを読み、top-level ISOBMFFの`ftyp`/`moov`/`mdat`をbox size・large size・境界込みで確認する。
+- `MotionPhoto_Data` は、既知の12 byte `mpv2`参照情報またはpayload自身に埋め込まれた動画候補として分ける。未確認のversionを参照形式と推測せず`UNKNOWN`にし、offset/sizeを検証した範囲だけを読み、top-level ISOBMFFの`ftyp`/`moov`/`mdat`をbox size・large size・境界込みで確認する。
 - 写真ごとのMotion Photo診断画面で、Document URI、MIME、サイズ、EXIF、XMP取得元、関連namespace/property、Container項目、ISOBMFF確認状況、推定offset/長さ、判定理由を要約表示する。
 - JPEGはSOI、APP0〜APP15、COM、DQT、DHT、SOF、SOS、entropy-coded data、EOIを構造的に区別し、marker offset/lengthと限定prefixだけを表示する。Exif APP1/TIFFの存在とExifInterface結果も分けて表示する。
 - EOI後のbyte数・限定magic/signatureを診断し、`ftyp`がない付加データも「存在しない」とは扱わない。ただし付加データだけでMotion Photoと判定しない。任意の4 printable bytesを1 byteずつずらす旧`BOX_LIKE_*`表示は廃止し、`ftyp`はbox開始位置・size・file boundary・major brandまで整合する候補だけを表示する。

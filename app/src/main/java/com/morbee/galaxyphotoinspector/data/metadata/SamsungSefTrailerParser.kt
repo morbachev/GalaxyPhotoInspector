@@ -264,8 +264,8 @@ internal object SamsungSefTrailerParser {
             minOf(entry.payloadLength, MAX_MOTION_PREFIX_BYTES).toInt(),
         )
         val safePrefix = prefixBytes?.take(4)?.toByteArray()?.safeSignatureSummary()
-        if (entry.payloadLength == MPV_REFERENCE_BYTES.toLong() && prefixBytes?.size == MPV_REFERENCE_BYTES &&
-            (prefixBytes.matchesAt(0, MPV2) || prefixBytes.matchesAt(0, MPV3))
+        if (entry.payloadLength == MPV_REFERENCE_BYTES.toLong() &&
+            prefixBytes?.size == MPV_REFERENCE_BYTES && prefixBytes.matchesAt(0, MPV2)
         ) {
             val videoOffset = prefixBytes.readUInt32Be(4)
             val videoLength = prefixBytes.readUInt32Be(8)
@@ -283,11 +283,7 @@ internal object SamsungSefTrailerParser {
                 payloadOffset = entry.payloadOffset,
                 payloadLength = entry.payloadLength,
                 prefix = safePrefix,
-                format = if (prefixBytes.matchesAt(0, MPV2)) {
-                    SamsungMotionDataFormat.MPV2_REFERENCE
-                } else {
-                    SamsungMotionDataFormat.MPV3_REFERENCE
-                },
+                format = SamsungMotionDataFormat.MPV2_REFERENCE,
                 video = video,
             )
         }

@@ -190,7 +190,6 @@ enum class SamsungSefTrailerState {
 enum class SamsungMotionDataFormat {
     NOT_PRESENT,
     MPV2_REFERENCE,
-    MPV3_REFERENCE,
     EMBEDDED_VIDEO,
     UNKNOWN,
 }
