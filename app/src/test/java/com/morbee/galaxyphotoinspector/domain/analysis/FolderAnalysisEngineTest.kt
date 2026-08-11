@@ -131,6 +131,31 @@ class FolderAnalysisEngineTest {
     }
 
     @Test
+    fun removedRowsDisappearWhileUnchangedSurvivorsReuseCachedAnalysis() = runBlocking {
+        val removed = photo("removed").analyzed()
+        val survivor = photo("survivor").analyzed()
+        var analysisCalls = 0
+        val engine = FolderAnalysisEngine(
+            photoTreeRepository = PhotoTreeRepository { _, _ ->
+                FolderInspection("Camera", listOf(photo("survivor")))
+            },
+            photoContentAnalyzer = PhotoContentAnalyzer { current, _ ->
+                analysisCalls++
+                current.analyzed()
+            },
+            analysisCache = InMemoryAnalysisCache(
+                FolderInspection("Camera", listOf(removed, survivor))
+            ),
+            duplicateCandidateAnalyzer = DuplicateAnalyzer { _, _ -> DuplicateCandidates() },
+        )
+
+        val result = engine.analyze(TREE, DEVICE) {}
+
+        assertEquals(0, analysisCalls)
+        assertEquals(listOf("survivor"), result.inspection.photos.map { it.documentId })
+    }
+
+    @Test
     fun unknownIdentityOrPreviousFailureIsNeverReused() = runBlocking {
         val current = photo("1").copy(sizeBytes = null, lastModifiedMillis = null)
         val cached = current.analyzed().copy(
