@@ -58,6 +58,7 @@ class AndroidPhotoContentAnalyzer(
                     readAt = { offset, count ->
                         readAt(parcelFileDescriptor.fileDescriptor, offset, count)
                     },
+                    checkpoint = ::checkpoint,
                 )
                 checkpoint()
                 val preliminarySef = SamsungSefTrailerParser.parse(

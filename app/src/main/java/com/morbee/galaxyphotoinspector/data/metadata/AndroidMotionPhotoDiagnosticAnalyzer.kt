@@ -77,6 +77,7 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     fileMimeType = actualMimeType,
                     fileSizeBytes = actualSize,
                     readAt = { offset, count -> readAt(fileDescriptor, offset, count) },
+                    checkpoint = checkpoint,
                 )
                 checkpoint()
 
@@ -99,6 +100,7 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                         fileMimeType = actualMimeType,
                         fileSizeBytes = actualSize,
                         readAt = { offset, count -> readAt(fileDescriptor, offset, count) },
+                        checkpoint = checkpoint,
                     )
                 }
                 val tailScan = MotionPhotoDiagnosticScanner.scanTailForIsoBmff(
@@ -119,6 +121,7 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                         fileMimeType = actualMimeType,
                         fileSizeBytes = actualSize,
                         readAt = { offset, count -> readAt(fileDescriptor, offset, count) },
+                        checkpoint = checkpoint,
                     )
                 }
                 val providerEvidence = providerInspection.evidence.copy(

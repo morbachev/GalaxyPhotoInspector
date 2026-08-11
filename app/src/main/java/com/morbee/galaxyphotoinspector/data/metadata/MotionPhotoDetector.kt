@@ -225,8 +225,10 @@ internal object MotionPhotoDetector {
         xmp: ByteArray?,
         fileMimeType: String,
         fileSizeBytes: Long?,
+        checkpoint: () -> Unit = {},
         readAt: (offset: Long, byteCount: Int) -> ByteArray?,
     ): MotionPhotoResult {
+        checkpoint()
         val parsed = MotionPhotoXmpParser.parse(xmp)
         var evidence = parsed.evidence.copy(primaryFormat = fileMimeType.toPrimaryFormat())
         when (val metadata = parsed.metadata) {
@@ -317,6 +319,7 @@ internal object MotionPhotoDetector {
             reader = DiagnosticRandomAccessReader(readAt),
             offset = videoStart,
             length = motionBytes,
+            checkpoint = checkpoint,
         )
         evidence = evidence.copy(
             videoIsobmffConfirmed = videoVerification.ftypPresent &&
