@@ -3,6 +3,11 @@ package com.morbee.galaxyphotoinspector.ui.gallery
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
 import com.morbee.galaxyphotoinspector.domain.analysis.InMemoryAnalysisCache
 import com.morbee.galaxyphotoinspector.domain.analysis.PhotoContentAnalyzer
+import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
+import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationStore
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyExecutor
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.CurrentPhotoIdentity
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
 import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
@@ -11,6 +16,7 @@ import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
+import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import com.morbee.galaxyphotoinspector.domain.repository.PhotoTreeRepository
 import com.morbee.galaxyphotoinspector.domain.selection.FolderSelectionStore
@@ -360,6 +366,121 @@ class GalleryViewModelTest {
         assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
     }
 
+    @Test
+    fun unknownMotionPhotoIsNeverIncludedInCopyPlan() = runTest {
+        setMainDispatcher()
+        val unknown = photo("unknown").copy(motionPhotoStatus = MotionPhotoStatus.UNKNOWN)
+        val motion = photo("motion").copy(motionPhotoStatus = MotionPhotoStatus.MOTION)
+        var executedPlan: PhotoCopyPlan? = null
+        val destinationStore = FakeCopyDestinationStore(DESTINATION)
+        val executor = PhotoCopyExecutor { plan, _ ->
+            executedPlan = plan
+            successfulCopyResult(plan)
+        }
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(unknown, motion)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = destinationStore,
+            copyExecutor = executor,
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+
+        viewModel.requestMotionPhotoCopy()
+        assertEquals(listOf(motion.documentId), viewModel.uiState.value.pendingCopyPlan?.photos?.map { it.documentId })
+        viewModel.confirmCopy()
+        advanceUntilIdle()
+
+        assertEquals(listOf(motion.documentId), executedPlan?.photos?.map { it.documentId })
+        assertFalse(executedPlan?.photos.orEmpty().any { it.documentId == unknown.documentId })
+    }
+
+    @Test
+    fun overlappingCopyDestinationIsRejectedBeforeItIsPersisted() = runTest {
+        setMainDispatcher()
+        val destinationStore = FakeCopyDestinationStore()
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection() },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = destinationStore,
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+
+        viewModel.selectCopyDestination(
+            CopyDestinationAccess(
+                TreeReference("content://selected/tree/nested"),
+                "primary:DCIM/Work",
+                "Work",
+            )
+        )
+
+        assertNull(destinationStore.access)
+        assertEquals(CopyError.DESTINATION_OVERLAPS_SOURCE, viewModel.uiState.value.copyError)
+    }
+
+    @Test
+    fun sourceSelectionIsAlwaysStoredAndExposedAsReadOnly() = runTest {
+        setMainDispatcher()
+        val store = FakeFolderSelectionStore()
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection() },
+            cache = InMemoryAnalysisCache(),
+            store = store,
+        )
+        viewModel.initialize()
+
+        viewModel.selectFolder(ACCESS.copy(canWrite = true))
+        advanceUntilIdle()
+
+        assertFalse(requireNotNull(store.access).canWrite)
+        assertFalse(requireNotNull(viewModel.uiState.value.folderAccess).canWrite)
+    }
+
+    @Test
+    fun processRecreationNeverRestoresOrStartsPreparedCopy() = runTest {
+        setMainDispatcher()
+        val motion = photo("motion").copy(motionPhotoStatus = MotionPhotoStatus.MOTION)
+        val cache = InMemoryAnalysisCache()
+        val sourceStore = FakeFolderSelectionStore(ACCESS)
+        val destinationStore = FakeCopyDestinationStore(DESTINATION)
+        val oldViewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(motion)) },
+            cache = cache,
+            store = sourceStore,
+            destinationStore = destinationStore,
+        )
+        oldViewModel.initialize()
+        advanceUntilIdle()
+        oldViewModel.update()
+        advanceUntilIdle()
+        oldViewModel.requestMotionPhotoCopy()
+        assertEquals(CopyPhase.AWAITING_CONFIRMATION, oldViewModel.uiState.value.copyPhase)
+
+        var copyExecutions = 0
+        val recreatedViewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> error("must not rescan") },
+            cache = cache,
+            store = sourceStore,
+            destinationStore = destinationStore,
+            copyExecutor = PhotoCopyExecutor { plan, _ ->
+                copyExecutions++
+                successfulCopyResult(plan)
+            },
+        )
+        recreatedViewModel.initialize()
+        advanceUntilIdle()
+
+        assertEquals(CopyPhase.IDLE, recreatedViewModel.uiState.value.copyPhase)
+        assertNull(recreatedViewModel.uiState.value.pendingCopyPlan)
+        assertEquals(AnalysisResultOrigin.CACHE_ONLY, recreatedViewModel.uiState.value.analysisResultOrigin)
+        assertEquals(0, copyExecutions)
+    }
+
     private suspend fun TestScope.currentViewModel(
         vararg photos: PhotoMetadata,
     ): GalleryViewModel {
@@ -380,6 +501,10 @@ class GalleryViewModelTest {
         cache: InMemoryAnalysisCache,
         store: FakeFolderSelectionStore,
         analyzer: PhotoContentAnalyzer = PhotoContentAnalyzer { photo, _ -> photo },
+        destinationStore: FakeCopyDestinationStore = FakeCopyDestinationStore(),
+        copyExecutor: PhotoCopyExecutor = PhotoCopyExecutor { plan, _ ->
+            successfulCopyResult(plan)
+        },
     ): GalleryViewModel = GalleryViewModel(
         analysisEngine = FolderAnalysisEngine(
             photoTreeRepository = repository,
@@ -389,11 +514,27 @@ class GalleryViewModelTest {
             clock = { 999L },
         ),
         folderSelectionStore = store,
+        copyDestinationStore = destinationStore,
+        photoCopyExecutor = copyExecutor,
         currentDevice = DeviceIdentity("samsung", "SM-S938B"),
     )
 
     private fun TestScope.setMainDispatcher() {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    }
+}
+
+private class FakeCopyDestinationStore(
+    var access: CopyDestinationAccess? = null,
+) : CopyDestinationStore {
+    override fun current(): CopyDestinationAccess? = access
+
+    override fun persist(access: CopyDestinationAccess) {
+        this.access = access
+    }
+
+    override fun clear() {
+        access = null
     }
 }
 
@@ -447,4 +588,22 @@ private fun currentIdentity(selection: DeletionSelectionSnapshot): CurrentPhotoI
 }
 
 private val TREE = TreeReference("content://selected/tree/root")
-private val ACCESS = FolderAccess(TREE, canWrite = true)
+private fun successfulCopyResult(plan: PhotoCopyPlan) = PhotoCopyResult(
+    category = plan.category,
+    destinationName = plan.destination.displayName,
+    total = plan.photos.size,
+    succeeded = plan.photos.size,
+    failed = 0,
+    skipped = 0,
+    collisionRenamed = 0,
+    cancelled = false,
+    issues = emptyList(),
+    omittedIssueCount = 0,
+)
+
+private val ACCESS = FolderAccess(TREE, canWrite = false, documentId = "primary:DCIM")
+private val DESTINATION = CopyDestinationAccess(
+    TreeReference("content://selected/tree/work"),
+    "primary:Pictures/InspectorWork",
+    "InspectorWork",
+)

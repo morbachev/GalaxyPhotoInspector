@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.morbee.galaxyphotoinspector.data.cache.SQLiteAnalysisCache
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCoordinator
+import com.morbee.galaxyphotoinspector.data.copy.SafCopyDestinationStore
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidMotionPhotoDiagnosticAnalyzer
@@ -25,6 +27,9 @@ class MainActivity : ComponentActivity() {
     private val motionPhotoDiagnosticAnalyzer by lazy {
         AndroidMotionPhotoDiagnosticAnalyzer(applicationContext)
     }
+    private val photoCopyCoordinator by lazy {
+        PhotoCopyCoordinator(applicationContext)
+    }
 
     private val galleryViewModel: GalleryViewModel by viewModels {
         val selectionStore = SafFolderSelectionStore(applicationContext)
@@ -35,6 +40,8 @@ class MainActivity : ComponentActivity() {
                 analysisCache = SQLiteAnalysisCache(applicationContext),
             ),
             folderSelectionStore = selectionStore,
+            copyDestinationStore = SafCopyDestinationStore(applicationContext),
+            photoCopyExecutor = photoCopyCoordinator,
             currentDevice = DeviceIdentity(
                 manufacturer = Build.MANUFACTURER,
                 model = Build.MODEL,

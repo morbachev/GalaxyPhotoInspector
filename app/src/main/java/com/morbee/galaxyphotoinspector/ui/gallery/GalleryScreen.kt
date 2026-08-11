@@ -65,6 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.morbee.galaxyphotoinspector.R
+import com.morbee.galaxyphotoinspector.data.copy.CompressionCopyCriteria
+import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
+import com.morbee.galaxyphotoinspector.data.copy.CopyIssueKind
+import com.morbee.galaxyphotoinspector.data.copy.OpenCopyDestinationTreeGrant
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCategory
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
+import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionFinalizationResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
@@ -111,6 +118,11 @@ fun GalleryRoute(
     val folderLauncher = rememberLauncherForActivityResult(OpenDocumentTreeGrant()) { access ->
         if (access != null) viewModel.selectFolder(access)
     }
+    val copyDestinationLauncher = rememberLauncherForActivityResult(
+        OpenCopyDestinationTreeGrant()
+    ) { access ->
+        if (access != null) viewModel.selectCopyDestination(access)
+    }
     val deletionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
     ) { result ->
@@ -133,6 +145,14 @@ fun GalleryRoute(
         },
         onUpdate = viewModel::update,
         onCancel = viewModel::cancelAnalysis,
+        onSelectCopyDestination = {
+            copyDestinationLauncher.launch(
+                uiState.copyDestination?.tree?.value?.let(Uri::parse)
+            )
+        },
+        onRequestMotionCopy = viewModel::requestMotionPhotoCopy,
+        onRequestCompressionCopy = viewModel::requestCompressionCandidateCopy,
+        onCancelCopy = viewModel::cancelCopy,
         onTogglePhotoSelection = viewModel::togglePhotoSelection,
         onClearPhotoSelection = viewModel::clearPhotoSelection,
         onRequestDeletion = {
@@ -162,7 +182,7 @@ fun GalleryRoute(
         },
         diagnosticState = diagnosticState,
         onRequestMotionDiagnostic = { photo ->
-            if (uiState.deletionControlsLocked) return@GalleryScreen
+            if (uiState.allMutatingControlsLocked) return@GalleryScreen
             diagnosticJob?.cancel()
             diagnosticState = MotionPhotoDiagnosticUiState.Loading(photo)
             diagnosticJob = coroutineScope.launch {
@@ -181,7 +201,7 @@ fun GalleryRoute(
             }
         },
         onCopyMotionDiagnostic = {
-            if (uiState.deletionControlsLocked) return@GalleryScreen
+            if (uiState.allMutatingControlsLocked) return@GalleryScreen
             val ready = diagnosticState as? MotionPhotoDiagnosticUiState.Ready
                 ?: return@GalleryScreen
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
@@ -201,6 +221,19 @@ fun GalleryRoute(
         },
         modifier = modifier,
     )
+
+    if (uiState.copyPhase == CopyPhase.AWAITING_CONFIRMATION) {
+        uiState.pendingCopyPlan?.let { plan ->
+            CopyConfirmationDialog(
+                plan = plan,
+                onDismiss = viewModel::cancelCopy,
+                onConfirm = viewModel::confirmCopy,
+            )
+        }
+    }
+    uiState.copyResult?.let { result ->
+        CopyResultDialog(result = result, onDismiss = viewModel::dismissCopyResult)
+    }
 
     preparedDeletion?.let { prepared ->
         DeleteConfirmationDialog(
@@ -266,6 +299,10 @@ fun GalleryScreen(
     onSelectFolder: () -> Unit,
     onUpdate: () -> Unit,
     onCancel: () -> Unit,
+    onSelectCopyDestination: () -> Unit,
+    onRequestMotionCopy: () -> Unit,
+    onRequestCompressionCopy: (CompressionCopyCriteria) -> Unit,
+    onCancelCopy: () -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onClearPhotoSelection: () -> Unit,
     onRequestDeletion: () -> Unit,
@@ -280,7 +317,7 @@ fun GalleryScreen(
     var motionFilter by rememberSaveable { mutableStateOf(MotionStatusFilter.ALL) }
     var selectedGroupIndex by rememberSaveable { mutableIntStateOf(0) }
     var detailLimit by rememberSaveable { mutableIntStateOf(INITIAL_DETAIL_LIMIT) }
-    val navigationLocked = uiState.deletionControlsLocked
+    val navigationLocked = uiState.allMutatingControlsLocked
 
     val navigateBack = {
         if (!navigationLocked) {
@@ -316,7 +353,7 @@ fun GalleryScreen(
                     if (view == GalleryView.OVERVIEW && uiState.folderAccess != null) {
                         IconButton(
                             onClick = onUpdate,
-                            enabled = !uiState.isAnalyzing && !uiState.deletionControlsLocked,
+                            enabled = !uiState.isAnalyzing && !uiState.allMutatingControlsLocked,
                         ) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_refresh_24),
@@ -336,6 +373,9 @@ fun GalleryScreen(
             if (uiState.isAnalyzing) {
                 AnalysisProgressBanner(uiState, onCancel)
             }
+            if (uiState.copyPhase == CopyPhase.COPYING) {
+                CopyProgressBanner(uiState, onCancelCopy)
+            }
             if (uiState.selectedPhotoIds.isNotEmpty()) {
                 SelectionActionBar(
                     selectedCount = uiState.selectedPhotoIds.size,
@@ -352,6 +392,9 @@ fun GalleryScreen(
             }
             uiState.deletionOutcome?.let { outcome ->
                 DeletionOutcomeBanner(outcome)
+            }
+            uiState.copyError?.let { error ->
+                SafetyNotice(error.displayName())
             }
             if (uiState.selectionLimitReached) {
                 SafetyNotice(text = stringResource(R.string.delete_selection_limit))
@@ -400,6 +443,9 @@ fun GalleryScreen(
                     if (!navigationLocked) motionFilter = filter
                 },
                 onTogglePhotoSelection = onTogglePhotoSelection,
+                onSelectCopyDestination = onSelectCopyDestination,
+                onRequestMotionCopy = onRequestMotionCopy,
+                onRequestCompressionCopy = onRequestCompressionCopy,
                 diagnosticState = diagnosticState,
                 onRequestMotionDiagnostic = { photo ->
                     if (!navigationLocked) {
@@ -408,7 +454,7 @@ fun GalleryScreen(
                     }
                 },
                 onCopyMotionDiagnostic = onCopyMotionDiagnostic,
-                controlsEnabled = !uiState.deletionControlsLocked,
+                controlsEnabled = !uiState.allMutatingControlsLocked,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -433,6 +479,9 @@ private fun GalleryBody(
     onShowMore: () -> Unit,
     onMotionFilterChanged: (MotionStatusFilter) -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    onSelectCopyDestination: () -> Unit,
+    onRequestMotionCopy: () -> Unit,
+    onRequestCompressionCopy: (CompressionCopyCriteria) -> Unit,
     diagnosticState: MotionPhotoDiagnosticUiState,
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
     onCopyMotionDiagnostic: () -> Unit,
@@ -469,6 +518,7 @@ private fun GalleryBody(
         view == GalleryView.OVERVIEW -> OverviewScreen(
             uiState = uiState,
             onSelectFolder = onSelectFolder,
+            onSelectCopyDestination = onSelectCopyDestination,
             onUpdate = onUpdate,
             onOpenMotion = onOpenMotion,
             onOpenCompression = onOpenCompression,
@@ -493,6 +543,10 @@ private fun GalleryBody(
             onTogglePhotoSelection = onTogglePhotoSelection,
             onFilterChanged = onMotionFilterChanged,
             onRequestDiagnostic = onRequestMotionDiagnostic,
+            copyDestination = uiState.copyDestination,
+            copyEnabled = uiState.canPrepareCopy,
+            onSelectCopyDestination = onSelectCopyDestination,
+            onRequestCopy = onRequestMotionCopy,
             modifier = modifier,
         )
         view == GalleryView.MOTION_DIAGNOSTIC -> MotionPhotoDiagnosticScreen(
@@ -507,6 +561,10 @@ private fun GalleryBody(
             selectionEnabled = uiState.canSelectForDeletion,
             filtersEnabled = controlsEnabled,
             onTogglePhotoSelection = onTogglePhotoSelection,
+            copyDestination = uiState.copyDestination,
+            copyEnabled = uiState.canPrepareCopy,
+            onSelectCopyDestination = onSelectCopyDestination,
+            onRequestCopy = onRequestCompressionCopy,
             modifier = modifier,
         )
         view == GalleryView.DUPLICATE_GROUPS -> DuplicateGroupScreen(
@@ -536,6 +594,7 @@ private fun GalleryBody(
 private fun OverviewScreen(
     uiState: GalleryUiState,
     onSelectFolder: () -> Unit,
+    onSelectCopyDestination: () -> Unit,
     onUpdate: () -> Unit,
     onOpenMotion: () -> Unit,
     onOpenCompression: () -> Unit,
@@ -559,6 +618,13 @@ private fun OverviewScreen(
                 onUpdate = onUpdate,
                 controlsEnabled = controlsEnabled,
                 updateEnabled = !uiState.isAnalyzing && controlsEnabled,
+            )
+        }
+        item {
+            CopyDestinationOverviewCard(
+                destination = uiState.copyDestination,
+                enabled = controlsEnabled && !uiState.isAnalyzing,
+                onSelect = onSelectCopyDestination,
             )
         }
         uiState.error?.let { error -> item { StatusCard { ErrorText(error) } } }
@@ -645,12 +711,60 @@ private fun OverviewScreen(
 }
 
 @Composable
+private fun CopyDestinationOverviewCard(
+    destination: CopyDestinationAccess?,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(painterResource(R.drawable.ic_content_copy_24), contentDescription = null)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    stringResource(R.string.copy_destination_label),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text(
+                    destination?.displayName ?: stringResource(R.string.copy_destination_not_selected),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    stringResource(R.string.copy_destination_scope_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(onClick = onSelect, enabled = enabled) {
+                    Text(stringResource(R.string.select_copy_destination))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CurrentAnalysisStateCard(uiState: GalleryUiState) {
     val (label, supporting, containerColor) = when {
         uiState.deletionControlsLocked -> Triple(
             stringResource(R.string.state_deletion),
             stringResource(R.string.state_deletion_supporting),
             MaterialTheme.colorScheme.errorContainer,
+        )
+        uiState.copyPhase == CopyPhase.COPYING -> Triple(
+            stringResource(R.string.state_copying),
+            stringResource(R.string.state_copying_supporting),
+            MaterialTheme.colorScheme.tertiaryContainer,
+        )
+        uiState.copyPhase == CopyPhase.AWAITING_CONFIRMATION -> Triple(
+            stringResource(R.string.state_copy_confirmation),
+            stringResource(R.string.state_copy_confirmation_supporting),
+            MaterialTheme.colorScheme.secondaryContainer,
         )
         uiState.isAnalyzing -> Triple(
             stringResource(R.string.state_analyzing),
@@ -918,6 +1032,10 @@ private fun MotionPhotoScreen(
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onFilterChanged: (MotionStatusFilter) -> Unit,
     onRequestDiagnostic: (PhotoMetadata) -> Unit,
+    copyDestination: CopyDestinationAccess?,
+    copyEnabled: Boolean,
+    onSelectCopyDestination: () -> Unit,
+    onRequestCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val photos by produceState(
@@ -976,6 +1094,19 @@ private fun MotionPhotoScreen(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                CopyActionCard(
+                    category = PhotoCopyCategory.MOTION_PHOTO,
+                    destination = copyDestination,
+                    itemCount = snapshot.motionSummary.count,
+                    totalBytes = snapshot.motionSummary.totalFileBytes,
+                    copyEnabled = copyEnabled && snapshot.motionSummary.count > 0,
+                    controlsEnabled = filtersEnabled,
+                    onSelectDestination = onSelectCopyDestination,
+                    onRequestCopy = onRequestCopy,
+                )
+                if (snapshot.motionSummary.count == 0) {
+                    SafetyNotice(stringResource(R.string.motion_copy_waiting_for_confirmation))
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(MotionStatusFilter.entries) { choice ->
                         FilterChip(
@@ -1026,6 +1157,58 @@ private fun MotionCountTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun CopyActionCard(
+    category: PhotoCopyCategory,
+    destination: CopyDestinationAccess?,
+    itemCount: Int,
+    totalBytes: Long,
+    copyEnabled: Boolean,
+    controlsEnabled: Boolean,
+    onSelectDestination: () -> Unit,
+    onRequestCopy: () -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                stringResource(R.string.extract_copy_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(stringResource(R.string.copy_target_summary, itemCount, formatFileSize(totalBytes)))
+            MetadataLine(
+                stringResource(R.string.copy_destination_label),
+                destination?.displayName ?: stringResource(R.string.copy_destination_not_selected),
+            )
+            Text(
+                stringResource(R.string.copy_raw_verification_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onSelectDestination, enabled = controlsEnabled) {
+                    Text(stringResource(R.string.select_copy_destination))
+                }
+                FilledTonalButton(
+                    onClick = onRequestCopy,
+                    enabled = copyEnabled,
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.copy_category_items,
+                            category.displayName(),
+                            itemCount,
+                        )
+                    )
+                }
+            }
         }
     }
 }
@@ -1490,6 +1673,10 @@ private fun CompressionCandidateScreen(
     selectionEnabled: Boolean,
     filtersEnabled: Boolean,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
+    copyDestination: CopyDestinationAccess?,
+    copyEnabled: Boolean,
+    onSelectCopyDestination: () -> Unit,
+    onRequestCopy: (CompressionCopyCriteria) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var includeOther by rememberSaveable { mutableStateOf(true) }
@@ -1546,6 +1733,29 @@ private fun CompressionCandidateScreen(
                     }
                 }
                 Text(stringResource(R.string.candidate_file_count, photos.size))
+                CopyActionCard(
+                    category = PhotoCopyCategory.COMPRESSION_CANDIDATE,
+                    destination = copyDestination,
+                    itemCount = photos.size,
+                    totalBytes = photos.sumOf { it.sizeBytes ?: 0L },
+                    copyEnabled = copyEnabled && photos.isNotEmpty(),
+                    controlsEnabled = filtersEnabled,
+                    onSelectDestination = onSelectCopyDestination,
+                    onRequestCopy = {
+                        onRequestCopy(
+                            CompressionCopyCriteria(
+                                includeOtherDevice = includeOther,
+                                includeUnknownDevice = includeUnknown,
+                                minimumSizeBytes = thresholdMiB * 1024L * 1024L,
+                            )
+                        )
+                    },
+                )
+                Text(
+                    stringResource(R.string.compression_copy_only_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         if (photos.isEmpty()) {
@@ -1744,6 +1954,106 @@ private fun DeleteConfirmationDialog(
 }
 
 @Composable
+private fun CopyConfirmationDialog(
+    plan: PhotoCopyPlan,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.copy_confirmation_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetadataLine(
+                    stringResource(R.string.copy_category_label),
+                    plan.category.displayName(),
+                )
+                MetadataLine(
+                    stringResource(R.string.copy_target_count),
+                    "%,d".format(Locale.JAPAN, plan.photos.size),
+                )
+                MetadataLine(
+                    stringResource(R.string.estimated_total_capacity),
+                    formatFileSize(plan.totalBytes),
+                )
+                MetadataLine(
+                    stringResource(R.string.copy_destination_label),
+                    plan.destination.displayName ?: stringResource(R.string.unknown),
+                )
+                Text(
+                    stringResource(R.string.copy_confirmation_safety_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.confirm_copy_items, plan.photos.size))
+            }
+        },
+    )
+}
+
+@Composable
+private fun CopyResultDialog(
+    result: PhotoCopyResult,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (result.cancelled) {
+                    stringResource(R.string.copy_cancelled_title)
+                } else {
+                    stringResource(R.string.copy_result_title)
+                }
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MetadataLine(stringResource(R.string.copy_target_count), result.total.toString())
+                MetadataLine(stringResource(R.string.copy_success_count), result.succeeded.toString())
+                MetadataLine(stringResource(R.string.copy_failure_count), result.failed.toString())
+                MetadataLine(stringResource(R.string.copy_skipped_count), result.skipped.toString())
+                MetadataLine(
+                    stringResource(R.string.copy_collision_renamed_count),
+                    result.collisionRenamed.toString(),
+                )
+                if (result.issues.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        stringResource(R.string.copy_issue_details),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    result.issues.take(MAX_COPY_RESULT_ISSUES).forEach { issue ->
+                        Text(
+                            "${issue.displayName}: ${issue.kind.displayName()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    val hidden = result.omittedIssueCount +
+                        (result.issues.size - MAX_COPY_RESULT_ISSUES).coerceAtLeast(0)
+                    if (hidden > 0) Text(stringResource(R.string.copy_issue_omitted, hidden))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+@Composable
 private fun SelectionActionBar(
     selectedCount: Int,
     enabled: Boolean,
@@ -1852,6 +2162,56 @@ private fun AnalysisProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit
                 )
             } else {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit) {
+    val progress = uiState.copyProgress
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                if (uiState.copyCancellationRequested) {
+                    stringResource(R.string.copy_cancelling)
+                } else {
+                    stringResource(R.string.copy_in_progress)
+                },
+                fontWeight = FontWeight.Bold,
+            )
+            if (progress != null && progress.total > 0) {
+                LinearProgressIndicator(
+                    progress = {
+                        (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    stringResource(
+                        R.string.copy_progress_summary,
+                        progress.completed,
+                        progress.total,
+                        progress.succeeded,
+                        progress.failed,
+                        progress.skipped,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            TextButton(
+                onClick = onCancel,
+                enabled = !uiState.copyCancellationRequested,
+            ) {
+                Text(stringResource(R.string.cancel_copy))
             }
         }
     }
@@ -2128,6 +2488,39 @@ private fun GalleryError.displayName(): String = when (this) {
 }
 
 @Composable
+private fun CopyError.displayName(): String = when (this) {
+    CopyError.DESTINATION_OVERLAPS_SOURCE ->
+        stringResource(R.string.copy_error_destination_overlap)
+    CopyError.DESTINATION_ACCESS_FAILED ->
+        stringResource(R.string.copy_error_destination_access)
+    CopyError.DESTINATION_NOT_SELECTED ->
+        stringResource(R.string.copy_error_destination_missing)
+    CopyError.NO_ELIGIBLE_PHOTOS -> stringResource(R.string.copy_error_no_targets)
+    CopyError.COPY_FAILED -> stringResource(R.string.copy_error_failed)
+}
+
+@Composable
+private fun PhotoCopyCategory.displayName(): String = when (this) {
+    PhotoCopyCategory.MOTION_PHOTO -> stringResource(R.string.motion_photo_title)
+    PhotoCopyCategory.COMPRESSION_CANDIDATE ->
+        stringResource(R.string.compression_candidate_title)
+}
+
+@Composable
+private fun CopyIssueKind.displayName(): String = when (this) {
+    CopyIssueKind.SOURCE_CHANGED -> stringResource(R.string.copy_issue_source_changed)
+    CopyIssueKind.SOURCE_READ_FAILED -> stringResource(R.string.copy_issue_source_read)
+    CopyIssueKind.DESTINATION_LIST_FAILED -> stringResource(R.string.copy_issue_destination_list)
+    CopyIssueKind.DESTINATION_CREATE_FAILED -> stringResource(R.string.copy_issue_create)
+    CopyIssueKind.DESTINATION_WRITE_FAILED -> stringResource(R.string.copy_issue_write)
+    CopyIssueKind.NAME_COLLISION_EXHAUSTED -> stringResource(R.string.copy_issue_collision)
+    CopyIssueKind.SIZE_MISMATCH -> stringResource(R.string.copy_issue_size)
+    CopyIssueKind.HASH_MISMATCH -> stringResource(R.string.copy_issue_hash)
+    CopyIssueKind.VERIFICATION_FAILED -> stringResource(R.string.copy_issue_verify)
+    CopyIssueKind.INCOMPLETE_CLEANUP_FAILED -> stringResource(R.string.copy_issue_cleanup)
+}
+
+@Composable
 private fun AnalysisPhase.displayName(): String = when (this) {
     AnalysisPhase.LOADING_CACHE -> stringResource(R.string.phase_loading_cache)
     AnalysisPhase.DISCOVERING -> stringResource(R.string.phase_discovering)
@@ -2185,6 +2578,7 @@ private data class CompressionFilter(
 private val THRESHOLD_CHOICES = listOf(5, 10, 25, 50)
 private val TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 private const val DEFAULT_THRESHOLD_MIB = 10
+private const val MAX_COPY_RESULT_ISSUES = 10
 private const val INITIAL_DETAIL_LIMIT = 200
 private const val DETAIL_PAGE_SIZE = 200
 private const val MAX_UI_DIAGNOSTIC_SEGMENTS = 80
