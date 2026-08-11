@@ -228,12 +228,10 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
     @TaskAction
     fun verify() {
         val forbiddenTokens = setOf(
-            "DocumentsContract.deleteDocument",
             "DocumentsContract.renameDocument",
             "DocumentsContract.moveDocument",
             "DocumentsContract.removeDocument",
             "DocumentsContract.copyDocument",
-            "DocumentsContract.createDocument",
             "contentResolver.openOutputStream",
             "contentResolver.insert(",
             "contentResolver.update(",
@@ -269,6 +267,34 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
             .toList()
         check(violations.isEmpty()) {
             "Photo safety source policy violation:\n${violations.joinToString("\n")}"
+        }
+
+        val copyFile =
+            "src/main/java/com/morbee/galaxyphotoinspector/data/copy/PhotoCopyCoordinator.kt"
+        val destinationWriteApis = listOf(
+            "DocumentsContract.createDocument",
+            "DocumentsContract.deleteDocument",
+            "ParcelFileDescriptor.AutoCloseOutputStream",
+        )
+        destinationWriteApis.forEach { api ->
+            val usages = sourceFiles.filter { api in it.readText() }
+            check(usages.size == 1 &&
+                "src/main/java/" + usages.single()
+                    .relativeTo(sourceDirectory.get().asFile).invariantSeparatorsPath == copyFile &&
+                usages.single().readText().split(api).size - 1 == 1
+            ) {
+                "$api must have exactly one call site in the isolated destination copy coordinator."
+            }
+        }
+
+        val writeDescriptorUsages = sourceFiles.filter { file ->
+            WRITE_FILE_DESCRIPTOR.find(file.readText()) != null
+        }
+        check(writeDescriptorUsages.size == 1 &&
+            "src/main/java/" + writeDescriptorUsages.single()
+                .relativeTo(sourceDirectory.get().asFile).invariantSeparatorsPath == copyFile
+        ) {
+            "A writable file descriptor is allowed only in the destination copy coordinator."
         }
 
         val deletionFile = "src/main/java/com/morbee/galaxyphotoinspector/data/deletion/PhotoDeletionCoordinator.kt"
@@ -308,6 +334,9 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
 
     companion object {
         private val MEDIA_STORE_MEMBER = Regex("""MediaStore\.([A-Za-z0-9_]+)""")
+        private val WRITE_FILE_DESCRIPTOR = Regex(
+            """openDescriptor\s*\([\s\S]{0,200}?\"w\"\s*\)"""
+        )
         private val DELETION_MEDIA_STORE_MEMBERS =
             setOf("getMediaUri", "createDeleteRequest", "AUTHORITY")
         private val DIAGNOSTIC_MEDIA_STORE_MEMBERS =
@@ -375,8 +404,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)

@@ -34,6 +34,7 @@ class OpenDocumentTreeGrant : ActivityResultContract<Uri?, FolderAccess?>() {
                     .substringAfterLast(':')
                     .takeIf(String::isNotBlank)
             }.getOrNull(),
+            documentId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull(),
         )
     }
 }

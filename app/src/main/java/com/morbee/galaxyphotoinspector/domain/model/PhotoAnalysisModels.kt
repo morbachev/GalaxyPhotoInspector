@@ -7,6 +7,7 @@ data class FolderAccess(
     val tree: TreeReference,
     val canWrite: Boolean,
     val displayName: String? = null,
+    val documentId: String? = null,
 )
 
 enum class MotionPhotoStatus {

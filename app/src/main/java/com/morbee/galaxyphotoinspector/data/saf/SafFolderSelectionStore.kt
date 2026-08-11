@@ -38,10 +38,13 @@ class SafFolderSelectionStore(
             tree = TreeReference(storedValue),
             canWrite = false,
             displayName = preferences.getString(KEY_DISPLAY_NAME, null),
+            documentId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }
+                .getOrNull(),
         )
     }
 
     override fun persist(access: FolderAccess) {
+        require(!access.canWrite) { "The analysis source must remain read-only." }
         val uri = Uri.parse(access.tree.value)
         if (!isSupportedLocalTreeUri(uri)) throw LocalFolderRequiredException()
 
