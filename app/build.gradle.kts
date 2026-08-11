@@ -328,6 +328,27 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         check("navigationIcon =" !in gallerySource) {
             "TopAppBar must not expose a separate header Back action."
         }
+
+        val thumbnailFile = sourceFiles.single {
+            it.invariantSeparatorsPath.endsWith(
+                "/ui/thumbnail/AndroidPhotoThumbnailLoader.kt"
+            )
+        }.readText()
+        check(thumbnailFile.split("resolver.loadThumbnail(").size - 1 == 1) {
+            "The bounded Android thumbnail API must have exactly one isolated call site."
+        }
+        val forbiddenThumbnailIo = setOf(
+            "openInputStream",
+            "openOutputStream",
+            "openFileDescriptor",
+            "openAssetFileDescriptor",
+            "openTypedAssetFileDescriptor",
+            "DocumentsContract.createDocument",
+            "DocumentsContract.deleteDocument",
+        )
+        check(forbiddenThumbnailIo.none(thumbnailFile::contains)) {
+            "Thumbnail loading must use only ContentResolver.loadThumbnail and metadata query."
+        }
     }
 
     private data class MediaStoreUsage(val path: String, val member: String)
@@ -404,8 +425,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)

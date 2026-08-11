@@ -8,6 +8,7 @@ class GalleryNavigationTest {
     fun topLevelListsReturnToOverview() {
         listOf(
             GalleryView.MOTION,
+            GalleryView.MANUAL,
             GalleryView.COMPRESSION,
             GalleryView.DUPLICATE_GROUPS,
         ).forEach { view ->
@@ -24,11 +25,14 @@ class GalleryNavigationTest {
     }
 
     @Test
-    fun motionDiagnosticReturnsThroughMotionThenOverview() {
-        val motion = GalleryView.MOTION_DIAGNOSTIC.backDestination(false)
+    fun photoDetailReturnsToItsOriginAndDiagnosticReturnsThroughDetail() {
+        val detail = GalleryView.MOTION_DIAGNOSTIC.backDestination(false)
 
-        assertEquals(GalleryView.MOTION, motion)
-        assertEquals(GalleryView.OVERVIEW, motion.backDestination(false))
+        assertEquals(GalleryView.PHOTO_DETAIL, detail)
+        assertEquals(
+            GalleryView.MOTION,
+            detail.backDestination(false, photoDetailReturn = GalleryView.MOTION),
+        )
     }
 
     @Test

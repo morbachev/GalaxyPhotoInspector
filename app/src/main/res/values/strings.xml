@@ -1,5 +1,16 @@
 <resources>
     <string name="app_name">Galaxy Photo Inspector</string>
+    <string name="photo_thumbnail_description">写真のサムネイル</string>
+    <string name="thumbnail_stale">更新が必要</string>
+    <string name="thumbnail_missing">見つかりません</string>
+    <string name="thumbnail_access_unavailable">表示できません</string>
+    <string name="thumbnail_unsupported">未対応形式</string>
+    <string name="thumbnail_unavailable">画像なし</string>
+    <string name="manual_organize_title">写真を手動整理</string>
+    <string name="manual_organize_description">写真を見ながら、必要なものだけ明示的に選択します。選択だけでは削除やコピーは始まりません。</string>
+    <string name="photo_detail_title">写真の詳細</string>
+    <string name="technical_details">Motion Photo技術診断</string>
+    <string name="duplicate_candidate_warning">ファイル名とサイズによる重複候補です。内容の一致や削除対象を自動判定しません。</string>
     <string name="inspector_title">写真整理の調査結果</string>
     <string name="updating_title">更新中</string>
     <string name="cancel">キャンセル</string>
@@ -29,7 +40,6 @@
     <string name="motion_status">Motion判定</string>
     <string name="motion_status_motion">MOTION</string>
     <string name="motion_status_not_motion">NOT MOTION</string>
-    <string name="total_size">総容量</string>
     <string name="still_part">静止画部分（推定）</string>
     <string name="motion_part">Motion部分（推定）</string>
     <string name="compression_candidate_title">大容量写真の圧縮候補</string>
@@ -121,7 +131,6 @@
     <string name="motion_diagnostic_list_description">MOTION・UNKNOWN・NOT_MOTIONを分けて確認できます。各写真の診断は読み取りのみです。</string>
     <string name="displayed_photo_count">表示中: %,d件</string>
     <string name="filter_all">すべて</string>
-    <string name="open_motion_diagnostic">診断情報を見る</string>
     <string name="detection_reason">判定理由</string>
     <string name="motion_diagnostic_not_selected">診断対象が選択されていません。</string>
     <string name="motion_diagnostic_loading">写真から診断情報を読み取っています…</string>

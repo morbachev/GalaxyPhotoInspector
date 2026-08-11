@@ -19,6 +19,7 @@ import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.ui.gallery.GalleryRoute
 import com.morbee.galaxyphotoinspector.ui.gallery.GalleryViewModel
 import com.morbee.galaxyphotoinspector.ui.theme.GalaxyPhotoInspectorTheme
+import com.morbee.galaxyphotoinspector.ui.thumbnail.AndroidPhotoThumbnailLoader
 
 class MainActivity : ComponentActivity() {
     private val photoDeletionCoordinator by lazy {
@@ -29,6 +30,9 @@ class MainActivity : ComponentActivity() {
     }
     private val photoCopyCoordinator by lazy {
         PhotoCopyCoordinator(applicationContext)
+    }
+    private val photoThumbnailLoader by lazy {
+        AndroidPhotoThumbnailLoader(applicationContext)
     }
 
     private val galleryViewModel: GalleryViewModel by viewModels {
@@ -59,6 +63,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = galleryViewModel,
                     deletionCoordinator = photoDeletionCoordinator,
                     motionPhotoDiagnosticAnalyzer = motionPhotoDiagnosticAnalyzer,
+                    thumbnailLoader = photoThumbnailLoader,
                 )
             }
         }
