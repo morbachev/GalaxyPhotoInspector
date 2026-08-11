@@ -5,6 +5,11 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 ## 現在できること
 
 - Material 3の概要画面で、解析状態、選択フォルダ、画像件数・総容量、最終解析日時、Motion Photo・圧縮候補・重複候補をカード表示し、各一覧へ移動する。システムのダークモードとDynamic Colorに対応する。
+- Motion Photo、圧縮候補、重複候補の詳細、全写真の手動整理を、写真中心のレスポンシブなサムネイルGridで確認する。カードのCheckboxを押した写真だけが明示選択され、写真カード自体のタップでは選択されない。
+- ホームの「写真を手動整理」から全写真Gridを開き、見た目を確認しながら既存の安全な削除フローへ渡す写真を選ぶ。選択しただけでは削除・コピー・書き込みは開始しない。
+- 写真カードをタップすると、最大1,200 pxに制限したpreview、サイズ、解像度、Motion状態、撮影元分類、撮影日時を表示する。Motion Photo技術診断は通常詳細の一段下に分離する。
+- Android標準の `ContentResolver.loadThumbnail()` で、選択SAF tree内の現在画面付近の写真だけを読み取る。Gridは最大384 px、詳細previewは最大1,200 pxで、原寸画像をBitmapやByteArrayへdecodeしない。
+- サムネイルは24 MiB上限のメモリ専用LRUにだけ保持し、URI、tree/document ID、サイズ、更新日時、MIME、用途、要求サイズをcache keyにする。フォルダ変更・再解析・memory pressureで破棄し、SQLite、SharedPreferences、ディスク、sourceフォルダには保存しない。
 - Storage Access Frameworkの `ACTION_OPEN_DOCUMENT_TREE` で、ユーザーが明示的に選択したローカルフォルダを対象にする。
 - 選択フォルダと配下の画像だけを再帰的に発見する。
 - 解析用sourceとは別に、ユーザーが明示選択したローカルdestinationを作業用フォルダとして保存する。sourceはREADのみ、destinationだけがREAD/WRITEの永続SAF grantを持つ。
@@ -31,7 +36,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 選択tree内かつ診断対象と同じ親フォルダだけを上限付きで照会し、同一・類似basename、sidecar、hidden、video候補を診断証拠として表示する。関連ファイルだけではMotion Photoと判定しない。
 - 診断テキストを明示操作でAndroidのクリップボードへコピーできる。ファイル名、Document URI、パス、vendor property値、生XMP、写真本体、画像データは含めず、Androidの機密クリップフラグを付ける。
 - 類似ファイル名、同一サイズ、類似名と同一サイズの3種類を「重複候補」として表示し、一覧内のFilterChipでカテゴリを切り替える。
-- サブ画面のTopAppBarには戻るボタンを置かず、Android標準Back／gestureだけで「詳細→一覧→概要→Activity終了」の階層を戻る。Motion一覧のフィルターは診断画面から戻っても保持する。
+- サブ画面のTopAppBarには戻るボタンを置かず、Android標準Back／gestureだけで「技術診断→写真詳細→元のGrid→概要→Activity終了」の階層を戻る。Motion・圧縮フィルター、重複category、選択状態と各Gridのscroll位置は詳細から戻っても保持する。
 - 解析を手動更新・キャンセルし、進捗とスキップ件数を表示する。
 - 必要最小限の解析メタデータをアプリ内部のSQLiteへ保存し、次回起動時は保存結果を表示する。
 - Motion Photo一覧、圧縮候補一覧、重複候補グループ詳細で、ユーザーが写真を1件ずつ削除対象として選択する。
@@ -57,6 +62,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 動画内の `moov` / `trak` / `vide` を検証してMotion Photoを確定すること。実装されるまでは`ftyp`だけで確定しない。
 - Samsung GalleryがS25 Ultraの対象JPEGをMotion Photoと認識する根拠を確定すること。現時点ではファイル内独自構造、公開OEM metadata、sidecar等のどれかも断定しない。
 - HEIC/AVIFの`sefd` boxなど、terminal `SEFT` trailer以外のSamsung独自格納形式を確定診断すること。今回のSamsung parserは実機証拠が得られたJPEG末尾SEFTの診断を優先する。
+- 原寸表示、pixel等倍、pinch zoom、動画・Motion Photo再生、写真編集。
 
 個別ファイルのEXIF/XMPが壊れている、読み取り権限がない、形式が未対応などの場合は、そのファイルを `UNKNOWN` またはスキップとして扱い、可能な限り残りの解析を続行します。
 
@@ -72,7 +78,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - コピー時もsourceは選択tree配下の各Document URIだけをREADで開く。destinationは別の `ACTION_OPEN_DOCUMENT_TREE` で選択したtree直下だけを一覧・新規作成・検証する。
 - sourceとdestinationはexactなExternalStorageProvider authority・tree URI・document ID・volumeを確認し、同一volumeでは `DocumentsContract.isChildDocument()` を双方向に問い合わせる。同一tree、source配下、destination配下、Provider error・判定不能はいずれもdestination一覧取得や新規作成より前にコピーを拒否する。document IDの`trim()`や`startsWith()`は安全境界に使用しない。
 
-キャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
+SQLiteキャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。表示用Bitmapはプロセス内の24 MiB LRUだけに存在し、アプリ終了時には失われます。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
 
 ## SAF grantと書き込み能力
 
@@ -125,9 +131,11 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - コピーはIO dispatcherで逐次stream処理し、写真本体を全件メモリへ保持しない。結果理由は最大100件、destination既存名の安全確認は最大200,000行に制限する。
 - SQLite読込・保存では256件ごととtransaction commit直前にキャンセルを確認し、キャンセルされた保存transactionをrollbackする。
 - Motion Photo診断はJPEG全体最大128 MiB、APP signature調査は1 segment最大約64 KiB・合計2 MiB、marker記録256件、EOI後と末尾は各最大64 MiBに制限する。marker、連続`0xFF`、entropy、signature、`ftyp`候補の内側ループでもキャンセルを確認する。
+- サムネイルはCompose `LazyVerticalGrid`で可視セルと標準の少量prefetchだけが要求する。セルが画面外になる、画面遷移、filter変更、folder変更、再解析ではcompositionに結び付いたCoroutineをキャンセルし、Android `CancellationSignal`へ伝播する。
+- サムネイルI/OはIO dispatcherで実行し、Provider metadataを現在snapshotと照合してから `loadThumbnail()` を呼ぶ。1枚のmissing、stale、access denied、unsupported、Provider errorはplaceholderにし、Grid全体を失敗させない。
 - Samsung SEFT診断はdirectory最大1 MiB、entry最大4,096件、表示entry最大128件、entry名最大256 byte、PhotoEditor inspection最大64 KiB、動画box最大512件に制限する。footer、directory entry、payload probe、動画boxの各段階でキャンセルを確認し、動画本体を全量メモリへ読み込まない。
 - 関連ファイル診断は対象の親フォルダ最大10,000行、表示24件に制限する。診断画面を閉じるか別写真を開くと進行中Jobを破棄し、診断結果は永続キャッシュへ保存しない。
-- 画面は「概要 → グループ一覧 → 詳細」の段階構造とし、一覧は `LazyColumn` で表示する。
+- 画面は「概要 → サムネイルGrid／重複グループ一覧 → 写真詳細 → 技術診断」の段階構造とし、写真は `LazyVerticalGrid`、重複グループは少数preview付き `LazyColumn` で表示する。
 - 巨大な重複候補グループは最初の200件だけを表示し、ユーザー操作で200件ずつ追加する。
 - 10,000件の巨大グループ、50,000件のキャッシュ読込、100,000件の重複分類を対象にしたJVMテストを含む。
 - 100,000件時に不要だったサイズ判定用の全件中間リストを作らず、巨大グループはin-placeで並べ替える。
@@ -142,7 +150,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## Release成果物
 
-- 現在のアプリ版は `versionName 1.8` / `versionCode 9`。
+- 現在のアプリ版は `versionName 1.9` / `versionCode 10`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -157,6 +165,9 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - S25 Ultraで撮影した写真のEXIF Make/Modelが「現在の端末」と判定されること。
 - デジタルカメラ、旧スマホ、SNS・PC経由の画像が適切に「現在端末以外」または `UNKNOWN` になること。
 - 数千〜数万件の実フォルダで、進捗、キャンセル、アプリ復帰、画面回転が正常に動作すること。
+- Motion、圧縮候補、重複候補、手動整理の各Gridでサムネイルが表示され、高速スクロール中もUI停止や大量の遅延読み込みが続かないこと。
+- Gridから写真詳細を開き、原寸ではないbounded previewで写真を確認でき、Backで元のscroll位置・filter・selectionへ戻ること。
+- 壊れた画像、未対応形式、消失・更新されたdocumentがplaceholderになり、他のサムネイル表示を妨げないこと。
 - フォルダの一部が読み取れない場合でも、残りの写真の解析が続くこと。
 - 選択フォルダ外を参照しないこと。
 - 端末再起動後もSAF永続権限と解析キャッシュを利用できること。
@@ -186,6 +197,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - Jetpack Compose / Material 3
 - AndroidX ExifInterface
 - Storage Access Framework / DocumentsContract
+- ContentResolver.loadThumbnail / bounded memory-only LRU
 - SQLiteOpenHelper
 - Gradle Kotlin DSL
 
