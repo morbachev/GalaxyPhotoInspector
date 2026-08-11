@@ -23,21 +23,29 @@ import kotlinx.coroutines.asExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Local SAF-only thumbnail loader. It never opens a writable descriptor or persists pixels. */
-@Suppress("DEPRECATION")
+@Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
 class AndroidPhotoThumbnailLoader(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : PhotoThumbnailLoader, ComponentCallbacks2 {
     private val applicationContext = context.applicationContext
     private val resolver = applicationContext.contentResolver
-    private val cache = BoundedLruCache<ThumbnailCacheKey, Bitmap>(
+    private val gridCache = BoundedLruCache<ThumbnailCacheKey, Bitmap>(
         maximumWeight = THUMBNAIL_MEMORY_CACHE_BYTES,
         weigh = { bitmap -> bitmap.allocationByteCount.toLong() },
     )
+    private val previewCache = BoundedLruCache<ThumbnailCacheKey, Bitmap>(
+        maximumWeight = PREVIEW_MEMORY_CACHE_BYTES,
+        weigh = { bitmap -> bitmap.allocationByteCount.toLong() },
+    )
     private val source = AndroidThumbnailSource(resolver, ioDispatcher)
-    private val coordinator = ThumbnailLoadCoordinator(
+    private val gridCoordinator = ThumbnailLoadCoordinator(
         source = source,
-        cache = cache,
+        cache = gridCache,
+    )
+    private val previewCoordinator = ThumbnailLoadCoordinator(
+        source = source,
+        cache = previewCache,
     )
     private val closed = AtomicBoolean(false)
 
@@ -45,27 +53,37 @@ class AndroidPhotoThumbnailLoader(
         applicationContext.registerComponentCallbacks(this)
     }
 
-    override suspend fun load(request: PhotoThumbnailRequest): ThumbnailResult<Bitmap> =
-        coordinator.load(request)
+    override suspend fun load(request: PhotoThumbnailRequest): ThumbnailResult<Bitmap> = when (
+        request.purpose
+    ) {
+        ThumbnailPurpose.GRID -> gridCoordinator.load(request)
+        ThumbnailPurpose.PREVIEW,
+        ThumbnailPurpose.ZOOM,
+        -> previewCoordinator.load(request)
+    }
 
-    override fun clearMemory() = coordinator.clearMemory()
+    override fun clearMemory() {
+        gridCoordinator.clearMemory()
+        previewCoordinator.clearMemory()
+    }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         applicationContext.unregisterComponentCallbacks(this)
         source.close()
-        coordinator.clearMemory()
+        clearMemory()
     }
 
     override fun onTrimMemory(level: Int) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            coordinator.clearMemory()
+            clearMemory()
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            coordinator.trimMemory(THUMBNAIL_MEMORY_CACHE_BYTES / 2L)
+            gridCoordinator.trimMemory(THUMBNAIL_MEMORY_CACHE_BYTES / 2L)
+            previewCoordinator.trimMemory(PREVIEW_MEMORY_CACHE_BYTES / 2L)
         }
     }
 
-    override fun onLowMemory() = coordinator.clearMemory()
+    override fun onLowMemory() = clearMemory()
 
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 }

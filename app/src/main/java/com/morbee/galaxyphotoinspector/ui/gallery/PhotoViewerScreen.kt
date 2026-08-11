@@ -1,6 +1,13 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -19,24 +27,35 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import com.morbee.galaxyphotoinspector.R
 import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
-import com.morbee.galaxyphotoinspector.ui.thumbnail.PhotoThumbnail
 import com.morbee.galaxyphotoinspector.ui.thumbnail.PhotoThumbnailLoader
+import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailResult
 import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailPurpose
+import com.morbee.galaxyphotoinspector.ui.thumbnail.rememberThumbnailRequest
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
@@ -62,6 +81,10 @@ internal fun PhotoViewerScreen(
             .collect(onPageSettled)
     }
     val currentPhoto = session.photos[pagerState.currentPage.coerceIn(0, session.photos.lastIndex)]
+    var zoomedPage by remember(session.photos) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pagerState.currentPage) {
+        if (zoomedPage != pagerState.currentPage) zoomedPage = null
+    }
 
     Surface(
         modifier = modifier
@@ -97,6 +120,7 @@ internal fun PhotoViewerScreen(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = VIEWER_ADJACENT_PREFETCH_PAGES,
+                userScrollEnabled = zoomedPage != pagerState.currentPage,
                 key = { page -> session.photos[page].documentId },
                 modifier = Modifier.weight(1f),
             ) { page ->
@@ -107,13 +131,17 @@ internal fun PhotoViewerScreen(
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    PhotoThumbnail(
+                    ProgressiveZoomablePhoto(
                         photo = photo,
                         selectedTree = selectedTree,
                         loader = thumbnailLoader,
-                        purpose = ThumbnailPurpose.PREVIEW,
-                        displaySize = DpSize(500.dp, 760.dp),
-                        contentScale = ContentScale.Fit,
+                        onZoomChanged = { zoomed ->
+                            if (zoomed) {
+                                zoomedPage = page
+                            } else if (zoomedPage == page) {
+                                zoomedPage = null
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -125,6 +153,136 @@ internal fun PhotoViewerScreen(
                 controlsEnabled = controlsEnabled,
                 onTogglePhotoSelection = onTogglePhotoSelection,
                 onRequestMotionDiagnostic = onRequestMotionDiagnostic,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProgressiveZoomablePhoto(
+    photo: PhotoMetadata,
+    selectedTree: TreeReference,
+    loader: PhotoThumbnailLoader,
+    onZoomChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var viewport by remember(photo.documentId) { mutableStateOf(IntSize.Zero) }
+    var zoom by remember(photo.documentId) { mutableStateOf(ViewerZoomState()) }
+    LaunchedEffect(zoom.isZoomed) { onZoomChanged(zoom.isZoomed) }
+
+    val previewRequest = rememberThumbnailRequest(
+        photo = photo,
+        selectedTree = selectedTree,
+        purpose = ThumbnailPurpose.PREVIEW,
+        displaySize = DpSize(600.dp, 900.dp),
+    )
+    val previewResult by produceState<ThumbnailResult<Bitmap>?>(
+        initialValue = null,
+        key1 = loader,
+        key2 = previewRequest,
+    ) {
+        value = loader.load(previewRequest)
+    }
+    val zoomRequest = rememberThumbnailRequest(
+        photo = photo,
+        selectedTree = selectedTree,
+        purpose = ThumbnailPurpose.ZOOM,
+        displaySize = DpSize(1_024.dp, 1_024.dp),
+    )
+    val highResolutionResult by produceState<ThumbnailResult<Bitmap>?>(
+        initialValue = null,
+        key1 = loader,
+        key2 = zoomRequest,
+        key3 = zoom.needsHighResolutionPreview,
+    ) {
+        value = if (zoom.needsHighResolutionPreview) loader.load(zoomRequest) else null
+    }
+    val displayed = (highResolutionResult as? ThumbnailResult.Ready)?.value
+        ?: (previewResult as? ThumbnailResult.Ready)?.value
+
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .onSizeChanged { viewport = it }
+            .pointerInput(photo.documentId, zoom.isZoomed, viewport) {
+                if (zoom.isZoomed) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        zoom = zoom.transformed(
+                            zoomChange = zoomChange,
+                            panX = pan.x,
+                            panY = pan.y,
+                            viewportWidth = viewport.width.toFloat(),
+                            viewportHeight = viewport.height.toFloat(),
+                        )
+                    }
+                } else {
+                    awaitEachGesture {
+                        var multiTouchStarted = false
+                        do {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } >= 2) {
+                                multiTouchStarted = true
+                            }
+                            if (multiTouchStarted) {
+                                val pan = event.calculatePan()
+                                zoom = zoom.transformed(
+                                    zoomChange = event.calculateZoom(),
+                                    panX = pan.x,
+                                    panY = pan.y,
+                                    viewportWidth = viewport.width.toFloat(),
+                                    viewportHeight = viewport.height.toFloat(),
+                                )
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+            }
+            .pointerInput(photo.documentId, viewport) {
+                detectTapGestures(
+                    onDoubleTap = { tap ->
+                        zoom = zoom.doubleTapped(
+                            tapX = tap.x,
+                            tapY = tap.y,
+                            viewportWidth = viewport.width.toFloat(),
+                            viewportHeight = viewport.height.toFloat(),
+                        )
+                    }
+                )
+            }
+            .graphicsLayer { clip = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (displayed != null) {
+            Image(
+                bitmap = displayed.asImageBitmap(),
+                contentDescription = stringResource(R.string.photo_thumbnail_description),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.offsetX
+                        translationY = zoom.offsetY
+                    },
+            )
+        } else {
+            when {
+                previewResult is ThumbnailResult.Failed -> Text(
+                    stringResource(R.string.thumbnail_unavailable),
+                    color = Color.White,
+                )
+                else -> CircularProgressIndicator(color = Color.White)
+            }
+        }
+        if (zoom.needsHighResolutionPreview && highResolutionResult == null && displayed != null) {
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp),
+                color = Color.White,
+                strokeWidth = 2.dp,
             )
         }
     }
@@ -162,6 +320,11 @@ private fun ViewerMetadataBar(
                     photo.motionPhotoStatus.viewerDisplayName(),
                 ),
                 style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                stringResource(R.string.viewer_zoom_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFCECECE),
             )
             Text(
                 listOfNotNull(

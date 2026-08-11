@@ -72,7 +72,7 @@ fun PhotoThumbnail(
 }
 
 @Composable
-private fun rememberThumbnailRequest(
+internal fun rememberThumbnailRequest(
     photo: PhotoMetadata,
     selectedTree: TreeReference,
     purpose: ThumbnailPurpose,
@@ -91,6 +91,23 @@ private fun rememberThumbnailRequest(
         purpose = purpose,
         requestedSize = pixelSize,
     ).bounded()
+}
+
+@Composable
+internal fun rememberThumbnailRequest(
+    photo: PhotoMetadata,
+    selectedTree: TreeReference,
+    purpose: ThumbnailPurpose,
+    displaySize: DpSize,
+): PhotoThumbnailRequest {
+    val density = LocalDensity.current
+    val pixelSize = with(density) {
+        ThumbnailPixelSize(
+            width = displaySize.width.roundToPx(),
+            height = displaySize.height.roundToPx(),
+        )
+    }
+    return rememberThumbnailRequest(photo, selectedTree, purpose, pixelSize)
 }
 
 @Composable

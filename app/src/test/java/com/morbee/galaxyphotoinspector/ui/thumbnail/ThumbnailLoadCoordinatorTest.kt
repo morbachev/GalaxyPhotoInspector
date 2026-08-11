@@ -107,7 +107,7 @@ class ThumbnailLoadCoordinatorTest {
     }
 
     @Test
-    fun hugeGridAndPreviewRequestsAreBoundedBeforeSourceLoad() = runTest {
+    fun hugeGridPreviewAndZoomRequestsAreBoundedBeforeSourceLoad() = runTest {
         val observed = mutableListOf<ThumbnailPixelSize>()
         val coordinator = coordinator { request ->
             observed += request.requestedSize
@@ -116,9 +116,12 @@ class ThumbnailLoadCoordinatorTest {
 
         coordinator.load(request("grid", ThumbnailPurpose.GRID, 20_000))
         coordinator.load(request("preview", ThumbnailPurpose.PREVIEW, 20_000))
+        coordinator.load(request("zoom", ThumbnailPurpose.ZOOM, 20_000))
 
         assertEquals(ThumbnailPixelSize(384, 384), observed[0])
-        assertEquals(ThumbnailPixelSize(1_200, 1_200), observed[1])
+        assertEquals(ThumbnailPixelSize(1_600, 1_600), observed[1])
+        assertEquals(ThumbnailPixelSize(3_072, 3_072), observed[2])
+        assertEquals(88L * 1_024L * 1_024L, TOTAL_IMAGE_MEMORY_BUDGET_BYTES)
     }
 
     @Test

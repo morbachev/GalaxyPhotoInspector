@@ -7,7 +7,8 @@ import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 
 enum class ThumbnailPurpose(val maximumSidePixels: Int) {
     GRID(384),
-    PREVIEW(1_200),
+    PREVIEW(1_600),
+    ZOOM(3_072),
 }
 
 data class ThumbnailPixelSize(
@@ -92,4 +93,7 @@ internal fun PhotoThumbnailRequest.cacheKey(): ThumbnailCacheKey {
 }
 
 const val THUMBNAIL_MEMORY_CACHE_BYTES = 24L * 1024L * 1024L
+const val PREVIEW_MEMORY_CACHE_BYTES = 64L * 1024L * 1024L
+const val TOTAL_IMAGE_MEMORY_BUDGET_BYTES =
+    THUMBNAIL_MEMORY_CACHE_BYTES + PREVIEW_MEMORY_CACHE_BYTES
 private const val MIN_THUMBNAIL_SIDE_PX = 64
