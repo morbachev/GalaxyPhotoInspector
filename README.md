@@ -7,6 +7,12 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - Material 3の概要画面で、解析状態、選択フォルダ、画像件数・総容量、最終解析日時、Motion Photo・圧縮候補・重複候補をカード表示し、各一覧へ移動する。システムのダークモードとDynamic Colorに対応する。
 - Storage Access Frameworkの `ACTION_OPEN_DOCUMENT_TREE` で、ユーザーが明示的に選択したローカルフォルダを対象にする。
 - 選択フォルダと配下の画像だけを再帰的に発見する。
+- 解析用sourceとは別に、ユーザーが明示選択したローカルdestinationを作業用フォルダとして保存する。sourceはREADのみ、destinationだけがREAD/WRITEの永続SAF grantを持つ。
+- 十分な根拠で `MOTION` と確定したMotion Photoだけを、ファイル全体のbyte sequenceを変えずにdestinationへ抽出コピーする。`UNKNOWN` は対象にしない。
+- 現在の端末以外／端末情報不明とサイズ条件で表示中の圧縮候補を、同じ安全なコピー基盤でdestinationへ抽出コピーする。アプリ自身は圧縮・再エンコードしない。
+- コピー前に対象件数・合計容量・コピー先を確認し、コピー中は進捗、成功・失敗・スキップ件数とキャンセル操作を表示する。
+- destinationの同名既存ファイルを上書きせず、`name_1.ext`、`name_2.ext` のような未使用名を作成する。
+- コピー前後にsourceのdocument ID、URI、表示名、MIME、サイズ、更新日時を再照合し、destinationのサイズとSHA-256がsource streamと一致した場合だけ成功とする。
 - ファイル名、サイズ、MIMEタイプ、更新日時を取得する。
 - EXIFから解像度、Make、Model、撮影日時を取得する。
 - EXIF SoftwareとMotion Photoの判定理由を取得し、必要最小限のメタデータとして保存する。
@@ -34,10 +40,12 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 ## 現在できないこと
 
 - 写真の自動削除、条件一致による一括自動削除、バックグラウンド削除。
-- 写真の上書き、移動、リネーム、コピー、共有。
+- 写真の上書き、移動、リネーム、共有。
+- source写真の変更・コピー後の自動削除。destination既存ファイルの変更・削除・上書き。
 - SAF Document URIをMediaStore URIへ安全に変換できない写真の削除。
 - Motion Photoの静止画化。
 - 画像の圧縮・変換。
+- `UNKNOWN` を含む未確定Motion Photoの抽出コピー。
 - ハッシュまたは画素内容による完全な重複判定。
 - クラウド上のフォルダの解析。
 - `UNKNOWN` のMotion PhotoをMotion Photoと断定すること。
@@ -57,14 +65,20 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - フォルダ選択直後だけ自動解析する。それ以外は「更新」を押した場合だけ再解析する。
 - アプリ復帰、通知パネル表示、ホーム復帰、画面回転では全件再走査しない。
 - 手動の写真診断時だけ、対象Document URI、そこから変換できる同一MediaStore URI、対象の親ディレクトリ内の子要素を照会する。MediaStore collection全件走査や選択tree外探索は行わない。
+- コピー時もsourceは選択tree配下の各Document URIだけをREADで開く。destinationは別の `ACTION_OPEN_DOCUMENT_TREE` で選択したtree直下だけを一覧・新規作成・検証する。
+- sourceとdestinationが同一、または一方が他方の配下である場合は安全に分離できないためコピーを拒否する。
 
 キャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
 
-## SAF grantと削除時の書き込み能力
+## SAF grantと書き込み能力
 
-フォルダ選択時は永続READ URI grantだけを要求します。WRITE URI grantは要求・保存しません。旧バージョンで保存されていたWRITE grantが見つかった場合は、READ grantを維持したままWRITE grantだけを解放します。
+解析フォルダ選択時は永続READ URI grantだけを要求します。sourceのWRITE URI grantは要求・保存しません。providerから要求していない一時WRITE flagが返っても、アプリ内のsource状態はREAD-onlyへ正規化します。旧バージョンで保存されていたsource WRITE grantが見つかった場合は、READ grantを維持したままWRITE grantだけを解放します。
 
-通常解析は `openFileDescriptor(..., "r", ...)` とメタデータqueryだけを使用し、SAF WRITE grantを使用しません。本番ソースには `createDocument`、`deleteDocument`、`renameDocument`、`moveDocument`、出力ストリーム、ファイルパスによる削除はありません。
+コピー先は別のフォルダ選択操作でREAD/WRITEの永続SAF grantを取得します。このWRITE能力は `data/copy/PhotoCopyCoordinator.kt` に隔離し、選択destination直下の新規ファイル作成と、その新規ファイルへのraw byte出力にだけ使用します。通常解析は `openFileDescriptor(..., "r", ...)` とmetadata queryだけを使用し、destination grantや出力処理を参照しません。
+
+コピーpipelineは、現在のsource実体を解析時snapshotと照合してから `DocumentsContract.createDocument()` で未使用名を1件ずつ新規作成し、256 KiBのbufferでsourceからdestinationへbyteをそのまま流します。Bitmap decode、JPEG生成、`Bitmap.compress`、EXIF/XMPの再構築や書換えは行いません。転送後にsourceを再照合し、destinationをREADで再度開いてサイズとSHA-256を検証します。1件の失敗で他の成功結果を曖昧にせず、対象・成功・失敗・スキップを別々に報告します。
+
+キャンセル時は新しいコピーを開始せず、実行中streamもchunk境界で協調キャンセルします。正常完了済みコピーは残し、現在この実行が新規作成して追跡中の未完成destinationだけを `DocumentsContract.deleteDocument()` でcleanupします。既存destinationとsourceはcleanup対象になりません。provider拒否やプロセス強制終了でcleanupできなかったファイルは成功扱いせず、次回起動時に推測で自動削除もしません。
 
 明示削除ではSAFの削除APIを使用しません。削除開始時に、選択中の写真、選択世代、トークンを不変スナップショットとして固定します。準備開始からOS確認結果が返るまで、Checkbox、選択解除、フォルダ変更、更新、削除対象に影響するフィルター、カード・グループ・診断への遷移、Android標準Backをロックします。アプリ内確認を取り消す場合は、画面上の「キャンセル」を明示的に押します。OS確認画面でのBackはOS側のキャンセル結果として処理します。
 
@@ -75,13 +89,16 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 ### 写真を変更し得るコードの境界
 
 - `data/deletion/PhotoDeletionCoordinator.kt` だけがMediaStore削除確認APIへ到達できる。
+- `data/copy/PhotoCopyCoordinator.kt` だけがdestinationの新規作成、書き込み、未完成ファイルcleanupへ到達できる。
 - `MediaStore.getMediaUri()` は削除前照合と、診断対象1件の公開metadata照合に各1か所だけ存在する。
 - `MediaStore.createDeleteRequest()` は上記ファイルに1か所だけ存在する。
+- `DocumentsContract.createDocument()`、writable `ParcelFileDescriptor`、`AutoCloseOutputStream` はコピー専用ファイルに各1か所だけ存在する。
+- `DocumentsContract.deleteDocument()` はコピー専用ファイルに1か所だけ存在し、同じcoordinatorがメモリ上で「今回新規作成中」と追跡しているdestination URIのcleanupだけに使用する。
 - `data/deletion/PhotoDeletionTransaction.kt` は変更APIを持たず、削除対象の不変スナップショットと全件一致検証だけを担当する。
-- `ContentResolver.delete()`、`DocumentsContract.deleteDocument()`、`File.delete()`、`Files.delete()` は使用しない。
+- `ContentResolver.delete()`、`File.delete()`、`Files.delete()` は使用しない。rename、move、copyDocument、既存documentへのoutput streamも使用しない。
 - 解析Repository、EXIF/XMP解析、重複判定、SQLiteキャッシュから削除コンポーネントを参照しない。
 
-ビルド時検査は、`createDeleteRequest()` を削除専用ファイル1か所へ固定し、その他のMediaStore利用を削除前照合と読み取り専用診断ファイルへ限定して呼び出し数を検査します。
+ビルド時検査は、`createDeleteRequest()` を削除専用ファイル1か所へ固定し、destinationのcreate/write/incomplete-delete APIもコピー専用ファイルの各1か所へ固定します。その他のMediaStore利用を削除前照合と読み取り専用診断ファイルへ限定し、共有・ネットワーク・broad storage・source変更APIを拒否します。
 
 ## データを外部送信しないこと
 
@@ -101,6 +118,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - SAFとEXIF/XMPのストレージI/OはIO dispatcherで実行する。
 - 重複候補分類と大規模フィルタ・ソートはDefault dispatcherで実行する。
 - Coroutine cancellationとSAFの `CancellationSignal` を伝播する。
+- コピーはIO dispatcherで逐次stream処理し、写真本体を全件メモリへ保持しない。結果理由は最大100件、destination既存名の安全確認は最大200,000行に制限する。
 - SQLite読込・保存では256件ごととtransaction commit直前にキャンセルを確認し、キャンセルされた保存transactionをrollbackする。
 - Motion Photo診断はJPEG全体最大128 MiB、APP signature調査は1 segment最大約64 KiB・合計2 MiB、marker記録256件、EOI後と末尾は各最大64 MiBに制限する。marker、連続`0xFF`、entropy、signature、`ftyp`候補の内側ループでもキャンセルを確認する。
 - 関連ファイル診断は対象の親フォルダ最大10,000行、表示24件に制限する。診断画面を閉じるか別写真を開くと進行中Jobを破棄し、診断結果は永続キャッシュへ保存しない。
@@ -113,14 +131,13 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## 今後予定している機能
 
-1. ユーザーがSAFでコピー先フォルダを明示的に選択し、その操作時だけコピー先WRITE grantを要求する。
-2. 元ファイルを変更せず、選択した写真をコピー先へ新規作成する。
-3. コピー先でMotion Photoの静止画化や画像圧縮を行う。
-4. コピー結果を検証したうえでユーザーへ報告する。
+1. Galaxy S25 Ultra実ファイルの匿名化診断結果をもとに、推測せずSamsung Motion Photo判定を確定する。
+2. Motion Photoの静止画化や画像圧縮を行う場合も、原本ではなくユーザーが選択した作業用コピーを対象にする。
+3. 他端末写真、重複候補などへ共通Copy Planを安全に拡張する。
 
 ## Release成果物
 
-- 現在のアプリ版は `versionName 1.6` / `versionCode 7`。
+- 現在のアプリ版は `versionName 1.7` / `versionCode 8`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -150,6 +167,13 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - 削除transaction中は、システムBack/横スワイプ、カード、グループ、さらに表示、診断、診断コピーが無効であること。
 - アプリ内削除確認にファイル名と相対パスの一覧が表示され、OS確認へ渡る対象と一致すること。
 - 削除後も上書き・移動・リネーム・コピー・共有・外部送信が発生しないこと。
+- sourceとdestinationを別フォルダとして選び、同一tree、source配下、sourceの祖先をdestinationにした場合はコピー選択が拒否されること。
+- Motion一覧では `MOTION` だけがコピー確認へ入り、`UNKNOWN` / `NOT_MOTION` が対象件数に含まれないこと。
+- Samsung Galleryで再生できる確定Motion Photoをコピーし、コピー側でもMotion Photoとして認識・再生できること。これは実ファイルなしでは自動確認できない。
+- destinationに同名ファイルがある場合、既存ファイルが変化せず `_1` 等の別名が作られること。
+- コピー結果の成功件数が、サイズとSHA-256を検証できたファイルだけを数えること。コピー中のsource変更、アクセス拒否、容量不足では失敗／スキップとして表示されること。
+- コピーをキャンセルした場合、完了済みコピーは残り、原本と既存destinationは変化せず、処理中の未完成ファイルが可能な範囲でcleanupされること。
+- コピー中の画面回転では同じViewModelの処理・進捗が継続し、プロセス再生成後は古いCopy Planが自動再送されないこと。
 
 ## 技術構成
 
