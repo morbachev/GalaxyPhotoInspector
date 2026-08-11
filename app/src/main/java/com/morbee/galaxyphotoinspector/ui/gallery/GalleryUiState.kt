@@ -5,6 +5,9 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyProgress
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
+import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.move.PhotoMovePlan
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveResult
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
@@ -24,6 +27,7 @@ data class GalleryUiState(
     val deletionOutcome: DeletionOutcome? = null,
     val analysisResultOrigin: AnalysisResultOrigin? = null,
     val deletionPhase: DeletionPhase = DeletionPhase.IDLE,
+    val preparedDeletion: PreparedPhotoDeletion? = null,
     val copyDestination: CopyDestinationAccess? = null,
     val copyPhase: CopyPhase = CopyPhase.IDLE,
     val pendingCopyPlan: PhotoCopyPlan? = null,
@@ -31,6 +35,10 @@ data class GalleryUiState(
     val copyResult: PhotoCopyResult? = null,
     val copyError: CopyError? = null,
     val copyCancellationRequested: Boolean = false,
+    val movePhase: MovePhase = MovePhase.IDLE,
+    val pendingMovePlan: PhotoMovePlan? = null,
+    val moveResult: PhotoMoveResult? = null,
+    val moveError: MoveError? = null,
     val viewerSession: PhotoViewerSession? = null,
 ) {
     val deletionControlsLocked: Boolean
@@ -39,8 +47,11 @@ data class GalleryUiState(
     val copyControlsLocked: Boolean
         get() = copyPhase != CopyPhase.IDLE
 
+    val moveControlsLocked: Boolean
+        get() = movePhase != MovePhase.IDLE
+
     val allMutatingControlsLocked: Boolean
-        get() = deletionControlsLocked || copyControlsLocked
+        get() = deletionControlsLocked || copyControlsLocked || moveControlsLocked
 
     val canSelectForDeletion: Boolean
         get() = analysisResultOrigin == AnalysisResultOrigin.CURRENTLY_SCANNED &&
@@ -78,6 +89,23 @@ enum class CopyPhase {
     IDLE,
     AWAITING_CONFIRMATION,
     COPYING,
+}
+
+enum class MovePhase {
+    IDLE,
+    AWAITING_CONFIRMATION,
+    COPYING,
+    PREPARING_DELETION,
+    AWAITING_APP_CONFIRMATION,
+    FINAL_VALIDATION,
+    AWAITING_OS_RESULT,
+}
+
+enum class MoveError {
+    DESTINATION_NOT_SELECTED,
+    NO_ELIGIBLE_PHOTOS,
+    TOO_MANY_PHOTOS,
+    PREPARATION_FAILED,
 }
 
 enum class CopyError {

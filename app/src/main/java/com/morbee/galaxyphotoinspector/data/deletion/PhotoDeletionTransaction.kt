@@ -72,6 +72,10 @@ sealed interface DeletionFinalizationResult {
     data object StaleOrUnverifiable : DeletionFinalizationResult
 }
 
+fun interface PhotoDeletionPreparer {
+    suspend fun prepare(selection: DeletionSelectionSnapshot): DeletionPreparationResult
+}
+
 class PreparedPhotoDeletion internal constructor(
     val selection: DeletionSelectionSnapshot,
     verifiedTargets: List<CurrentPhotoIdentity>,

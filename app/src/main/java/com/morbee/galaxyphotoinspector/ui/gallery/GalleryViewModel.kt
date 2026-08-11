@@ -20,7 +20,13 @@ import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
 import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionPreparer
 import com.morbee.galaxyphotoinspector.data.deletion.toDeletionSnapshot
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveOutcome
+import com.morbee.galaxyphotoinspector.data.move.PhotoMovePlan
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveResult
+import com.morbee.galaxyphotoinspector.data.move.deletionSelectionFor
+import com.morbee.galaxyphotoinspector.data.move.newPhotoMovePlan
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisProgress
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisSnapshot
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
@@ -44,6 +50,7 @@ class GalleryViewModel(
     private val copyDestinationStore: CopyDestinationStore,
     private val photoCopyExecutor: PhotoCopyExecutor,
     private val copyTreeRelationValidator: CopyTreeRelationValidator,
+    private val photoDeletionPreparer: PhotoDeletionPreparer,
     private val currentDevice: DeviceIdentity,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -55,9 +62,11 @@ class GalleryViewModel(
     private var selectionGeneration = 0L
     private var deletionTokenSequence = 0L
     private var copyTokenSequence = 0L
+    private var moveTokenSequence = 0L
     private var copyDestinationValidationGeneration = 0L
     private var activeDeletion: ActiveDeletion? = null
     private var activeCopyPlan: PhotoCopyPlan? = null
+    private var activeMove: ActiveMove? = null
     private var copyJob: Job? = null
     private var copyDestinationAccess: CopyDestinationAccess? = null
     private var deletionUiWasAttached = false
@@ -89,7 +98,11 @@ class GalleryViewModel(
             return
         }
         if (_uiState.value.deletionPhase != DeletionPhase.AWAITING_OS_RESULT) {
-            discardDeletionSession(outcome = null, clearSelection = false)
+            if (activeMove?.copyResult != null) {
+                finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+            } else {
+                discardDeletionSession(outcome = null, clearSelection = false)
+            }
         }
     }
 
@@ -233,8 +246,7 @@ class GalleryViewModel(
         val selectedTreeUri = state.folderAccess?.tree?.value ?: return null
         if (state.analysisResultOrigin != AnalysisResultOrigin.CURRENTLY_SCANNED ||
             state.isAnalyzing ||
-            state.copyPhase != CopyPhase.IDLE ||
-            state.deletionPhase != DeletionPhase.IDLE ||
+            state.allMutatingControlsLocked ||
             selectedPhotos.isEmpty() ||
             selectedPhotos.size > MAX_DELETE_REQUEST_ITEMS
         ) {
@@ -264,11 +276,25 @@ class GalleryViewModel(
             prepared.verifiedTargets.size == prepared.selection.photos.size &&
             selectionGeneration == prepared.selection.selectionGeneration
         if (!isCurrent) {
-            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            if (activeMove?.copyResult != null) {
+                finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+            } else {
+                discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            }
             return false
         }
         activeDeletion = active.copy(prepared = prepared)
-        _uiState.update { it.copy(deletionPhase = DeletionPhase.AWAITING_APP_CONFIRMATION) }
+        _uiState.update {
+            it.copy(
+                deletionPhase = DeletionPhase.AWAITING_APP_CONFIRMATION,
+                preparedDeletion = prepared,
+                movePhase = if (activeMove != null) {
+                    MovePhase.AWAITING_APP_CONFIRMATION
+                } else {
+                    it.movePhase
+                },
+            )
+        }
         return true
     }
 
@@ -279,10 +305,24 @@ class GalleryViewModel(
             active.selection == prepared.selection &&
             selectionGeneration == prepared.selection.selectionGeneration
         if (!isCurrent) {
-            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            if (activeMove?.copyResult != null) {
+                finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+            } else {
+                discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            }
             return false
         }
-        _uiState.update { it.copy(deletionPhase = DeletionPhase.FINAL_VALIDATION) }
+        _uiState.update {
+            it.copy(
+                deletionPhase = DeletionPhase.FINAL_VALIDATION,
+                preparedDeletion = null,
+                movePhase = if (activeMove != null) {
+                    MovePhase.FINAL_VALIDATION
+                } else {
+                    it.movePhase
+                },
+            )
+        }
         return true
     }
 
@@ -299,11 +339,24 @@ class GalleryViewModel(
             finalized.verifiedTargets.size == finalized.selection.photos.size &&
             selectionGeneration == finalized.selection.selectionGeneration
         if (!isCurrent) {
-            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            if (activeMove?.copyResult != null) {
+                finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+            } else {
+                discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+            }
             return null
         }
         activeDeletion = active.copy(finalized = finalized)
-        _uiState.update { it.copy(deletionPhase = DeletionPhase.AWAITING_OS_RESULT) }
+        _uiState.update {
+            it.copy(
+                deletionPhase = DeletionPhase.AWAITING_OS_RESULT,
+                movePhase = if (activeMove != null) {
+                    MovePhase.AWAITING_OS_RESULT
+                } else {
+                    it.movePhase
+                },
+            )
+        }
         return DeletionRequestAuthorization(
             token = finalized.selection.token,
             selectionGeneration = finalized.selection.selectionGeneration,
@@ -312,10 +365,26 @@ class GalleryViewModel(
     }
 
     fun cancelPreparedDeletion() {
-        discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+        if (activeMove?.copyResult != null) {
+            finishMoveWithoutDeletion(DeletionOutcome.CANCELLED, clearSelection = false)
+        } else {
+            discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+        }
     }
 
     fun onDeletionStaleOrUnverifiable() {
+        if (activeMove?.copyResult != null) {
+            finishMoveWithoutDeletion(
+                outcome = DeletionOutcome.STALE_REANALYSIS_REQUIRED,
+                clearSelection = true,
+            )
+            _uiState.update { state ->
+                state.copy(
+                    analysisResultOrigin = state.snapshot?.let { AnalysisResultOrigin.CACHE_ONLY },
+                )
+            }
+            return
+        }
         discardDeletionSession(
             outcome = DeletionOutcome.STALE_REANALYSIS_REQUIRED,
             clearSelection = true,
@@ -328,7 +397,11 @@ class GalleryViewModel(
     }
 
     fun onDeleteRequestFailed() {
-        discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+        if (activeMove?.copyResult != null) {
+            finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+        } else {
+            discardDeletionSession(DeletionOutcome.FAILED, clearSelection = false)
+        }
     }
 
     fun onDeleteRequestResult(osConfirmed: Boolean) {
@@ -339,10 +412,30 @@ class GalleryViewModel(
             return
         }
         if (!osConfirmed) {
-            discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+            if (activeMove?.copyResult != null) {
+                finishMoveWithoutDeletion(DeletionOutcome.CANCELLED, clearSelection = false)
+            } else {
+                discardDeletionSession(DeletionOutcome.CANCELLED, clearSelection = false)
+            }
             return
         }
+        val completedMove = activeMove?.copyResult
         discardDeletionSession(DeletionOutcome.COMPLETED, clearSelection = true)
+        if (completedMove != null) {
+            activeMove = null
+            _uiState.update {
+                it.copy(
+                    movePhase = MovePhase.IDLE,
+                    pendingMovePlan = null,
+                    moveResult = PhotoMoveResult(
+                        copyResult = completedMove,
+                        outcome = PhotoMoveOutcome.COMPLETED,
+                        deletionCandidateCount = completedMove.successfulSourcePhotos.size,
+                    ),
+                    moveError = null,
+                )
+            }
+        }
         update()
     }
 
@@ -442,6 +535,27 @@ class GalleryViewModel(
         ) { true }
     }
 
+    fun requestSelectedMotionPhotoMove(visibleDocumentIds: List<String>) {
+        prepareSelectedMove(
+            category = PhotoCopyCategory.MOTION_PHOTO,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { it.motionPhotoStatus == MotionPhotoStatus.MOTION }
+    }
+
+    fun requestSelectedCompressionMove(visibleDocumentIds: List<String>) {
+        prepareSelectedMove(
+            category = PhotoCopyCategory.COMPRESSION_CANDIDATE,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { true }
+    }
+
+    fun requestSelectedPhotoMove(visibleDocumentIds: List<String>) {
+        prepareSelectedMove(
+            category = PhotoCopyCategory.SELECTED_PHOTOS,
+            visibleDocumentIds = visibleDocumentIds,
+        ) { true }
+    }
+
     fun confirmCopy() {
         val plan = activeCopyPlan ?: return
         val state = _uiState.value
@@ -492,7 +606,60 @@ class GalleryViewModel(
         }
     }
 
+    fun confirmMove() {
+        val active = activeMove ?: return
+        val plan = active.plan
+        val state = _uiState.value
+        if (state.movePhase != MovePhase.AWAITING_CONFIRMATION ||
+            state.pendingMovePlan !== plan || copyJob?.isActive == true ||
+            selectionGeneration != plan.selectionGeneration
+        ) {
+            discardMovePreparation()
+            return
+        }
+        _uiState.update {
+            it.copy(
+                movePhase = MovePhase.COPYING,
+                copyPhase = CopyPhase.COPYING,
+                copyProgress = null,
+                moveResult = null,
+                moveError = null,
+                copyCancellationRequested = false,
+            )
+        }
+        copyJob = viewModelScope.launch {
+            try {
+                val result = photoCopyExecutor.execute(plan.copyPlan) { progress ->
+                    if (activeMove?.plan === plan) {
+                        _uiState.update { current -> current.copy(copyProgress = progress) }
+                    }
+                }
+                finishMoveCopy(plan, result)
+            } catch (exception: PhotoCopyCancelledException) {
+                finishMoveCopy(plan, exception.partialResult)
+            } catch (_: CancellationException) {
+                finishMoveCopy(plan, cancelledResult(plan.copyPlan))
+            } catch (_: Exception) {
+                failMoveBeforeDeletion(plan)
+            } finally {
+                copyJob = null
+            }
+        }
+    }
+
     fun cancelCopy() {
+        when (_uiState.value.movePhase) {
+            MovePhase.AWAITING_CONFIRMATION -> {
+                discardMovePreparation()
+                return
+            }
+            MovePhase.COPYING -> {
+                _uiState.update { it.copy(copyCancellationRequested = true) }
+                copyJob?.cancel()
+                return
+            }
+            else -> Unit
+        }
         when (_uiState.value.copyPhase) {
             CopyPhase.AWAITING_CONFIRMATION -> discardCopyPreparation()
             CopyPhase.COPYING -> {
@@ -506,6 +673,14 @@ class GalleryViewModel(
     fun dismissCopyResult() {
         if (_uiState.value.copyPhase == CopyPhase.IDLE) {
             _uiState.update { it.copy(copyResult = null, copyError = null) }
+        }
+    }
+
+    fun dismissMoveResult() {
+        if (_uiState.value.movePhase == MovePhase.IDLE &&
+            _uiState.value.deletionPhase == DeletionPhase.IDLE
+        ) {
+            _uiState.update { it.copy(moveResult = null, moveError = null) }
         }
     }
 
@@ -695,6 +870,7 @@ class GalleryViewModel(
                 selectionLimitReached = false,
                 deletionOutcome = outcome,
                 deletionPhase = DeletionPhase.IDLE,
+                preparedDeletion = null,
             )
         }
     }
@@ -799,6 +975,238 @@ class GalleryViewModel(
         prepareCopy(category, photos)
     }
 
+    private fun prepareSelectedMove(
+        category: PhotoCopyCategory,
+        visibleDocumentIds: List<String>,
+        eligible: (PhotoMetadata) -> Boolean,
+    ) {
+        val state = _uiState.value
+        if (state.copyDestination == null) {
+            _uiState.update { it.copy(moveError = MoveError.DESTINATION_NOT_SELECTED) }
+            return
+        }
+        if (!state.canPrepareCopy || visibleDocumentIds.isEmpty() ||
+            visibleDocumentIds.distinct().size != visibleDocumentIds.size
+        ) {
+            _uiState.update { it.copy(moveError = MoveError.NO_ELIGIBLE_PHOTOS) }
+            return
+        }
+        val current = currentPhotoIndex(state)
+        if (visibleDocumentIds.any { it !in current }) {
+            _uiState.update { it.copy(moveError = MoveError.PREPARATION_FAILED) }
+            return
+        }
+        val selectedSnapshot = selectedPhotos.toMap()
+        val photos = visibleDocumentIds.mapNotNull { documentId ->
+            val selected = selectedSnapshot[documentId] ?: return@mapNotNull null
+            selected.takeIf { current[documentId] == selected && eligible(selected) }
+        }
+        prepareMove(category, photos)
+    }
+
+    private fun prepareMove(
+        category: PhotoCopyCategory,
+        photos: List<PhotoMetadata>,
+    ) {
+        val state = _uiState.value
+        val source = state.folderAccess
+        val sourceDocumentId = source?.documentId
+        val destination = state.copyDestination
+        when {
+            destination == null -> {
+                _uiState.update { it.copy(moveError = MoveError.DESTINATION_NOT_SELECTED) }
+                return
+            }
+            photos.isEmpty() -> {
+                _uiState.update { it.copy(moveError = MoveError.NO_ELIGIBLE_PHOTOS) }
+                return
+            }
+            photos.size > MAX_DELETE_REQUEST_ITEMS -> {
+                _uiState.update { it.copy(moveError = MoveError.TOO_MANY_PHOTOS) }
+                return
+            }
+            source == null || sourceDocumentId.isNullOrBlank() -> {
+                _uiState.update { it.copy(moveError = MoveError.PREPARATION_FAILED) }
+                return
+            }
+        }
+        val currentPhotos = state.snapshot?.inspection?.photos
+            ?.associateBy(PhotoMetadata::documentId)
+            ?: return
+        if (photos.distinctBy(PhotoMetadata::documentId).size != photos.size ||
+            photos.any { currentPhotos[it.documentId] != it }
+        ) {
+            _uiState.update { it.copy(moveError = MoveError.PREPARATION_FAILED) }
+            return
+        }
+        val plan = newPhotoMovePlan(
+            token = ++moveTokenSequence,
+            selectionGeneration = selectionGeneration,
+            copyToken = ++copyTokenSequence,
+            category = category,
+            sourceTreeUri = source.tree.value,
+            sourceTreeDocumentId = requireNotNull(sourceDocumentId),
+            destination = requireNotNull(destination),
+            photos = photos,
+        )
+        activeMove = ActiveMove(plan)
+        _uiState.update {
+            it.copy(
+                movePhase = MovePhase.AWAITING_CONFIRMATION,
+                pendingMovePlan = plan,
+                moveResult = null,
+                moveError = null,
+                copyProgress = null,
+                copyCancellationRequested = false,
+            )
+        }
+    }
+
+    private suspend fun finishMoveCopy(plan: PhotoMovePlan, result: PhotoCopyResult) {
+        if (activeMove?.plan !== plan) return
+        _uiState.update {
+            it.copy(
+                copyPhase = CopyPhase.IDLE,
+                copyProgress = null,
+                copyCancellationRequested = false,
+            )
+        }
+        if (result.cancelled || selectionGeneration != plan.selectionGeneration) {
+            finishMoveAfterCopyOnly(
+                plan = plan,
+                result = result,
+                outcome = if (result.succeeded > 0) {
+                    PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED
+                } else {
+                    PhotoMoveOutcome.COPY_CANCELLED
+                },
+            )
+            return
+        }
+        val selection = plan.deletionSelectionFor(
+            copyResult = result,
+            deletionToken = ++deletionTokenSequence,
+            currentSelectionGeneration = selectionGeneration,
+        )
+        if (selection == null) {
+            finishMoveAfterCopyOnly(
+                plan = plan,
+                result = result,
+                outcome = if (result.succeeded > 0) {
+                    PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED
+                } else {
+                    PhotoMoveOutcome.COPY_FAILED
+                },
+            )
+            return
+        }
+        activeMove = ActiveMove(plan, result)
+        activeDeletion = ActiveDeletion(selection)
+        _uiState.update {
+            it.copy(
+                movePhase = MovePhase.PREPARING_DELETION,
+                deletionPhase = DeletionPhase.PREPARING,
+                pendingMovePlan = plan,
+                preparedDeletion = null,
+                deletionOutcome = null,
+            )
+        }
+        val preparation = try {
+            photoDeletionPreparer.prepare(selection)
+        } catch (exception: CancellationException) {
+            finishMoveWithoutDeletion(DeletionOutcome.CANCELLED, clearSelection = false)
+            throw exception
+        } catch (_: Exception) {
+            finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
+            return
+        }
+        when (preparation) {
+            is com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult.Ready -> {
+                acceptPreparedDeletion(preparation.prepared)
+            }
+            com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
+                .StaleOrUnverifiable -> onDeletionStaleOrUnverifiable()
+        }
+    }
+
+    private fun failMoveBeforeDeletion(plan: PhotoMovePlan) {
+        if (activeMove?.plan !== plan) return
+        val result = cancelledResult(plan.copyPlan).copy(cancelled = false)
+        finishMoveAfterCopyOnly(plan, result, PhotoMoveOutcome.COPY_FAILED)
+    }
+
+    private fun finishMoveAfterCopyOnly(
+        plan: PhotoMovePlan,
+        result: PhotoCopyResult,
+        outcome: PhotoMoveOutcome,
+    ) {
+        if (activeMove?.plan !== plan) return
+        activeMove = null
+        activeDeletion = null
+        _uiState.update {
+            it.copy(
+                movePhase = MovePhase.IDLE,
+                pendingMovePlan = null,
+                copyPhase = CopyPhase.IDLE,
+                copyProgress = null,
+                copyCancellationRequested = false,
+                deletionPhase = DeletionPhase.IDLE,
+                preparedDeletion = null,
+                moveResult = PhotoMoveResult(
+                    copyResult = result,
+                    outcome = outcome,
+                    deletionCandidateCount = 0,
+                ),
+                moveError = null,
+            )
+        }
+    }
+
+    private fun finishMoveWithoutDeletion(
+        outcome: DeletionOutcome,
+        clearSelection: Boolean,
+    ) {
+        val move = activeMove ?: return
+        val result = move.copyResult ?: return
+        activeMove = null
+        activeDeletion = null
+        if (clearSelection) clearSelectionInternal()
+        _uiState.update {
+            it.copy(
+                selectedPhotoIds = selectedPhotos.keys.toSet(),
+                selectedPhotoBytes = selectedPhotoBytes,
+                selectionLimitReached = false,
+                deletionOutcome = outcome,
+                deletionPhase = DeletionPhase.IDLE,
+                preparedDeletion = null,
+                movePhase = MovePhase.IDLE,
+                pendingMovePlan = null,
+                copyPhase = CopyPhase.IDLE,
+                copyProgress = null,
+                copyCancellationRequested = false,
+                moveResult = PhotoMoveResult(
+                    copyResult = result,
+                    outcome = PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED,
+                    deletionCandidateCount = result.successfulSourcePhotos.size,
+                ),
+                moveError = null,
+            )
+        }
+    }
+
+    private fun discardMovePreparation() {
+        if (_uiState.value.movePhase == MovePhase.COPYING || activeMove?.copyResult != null) return
+        activeMove = null
+        _uiState.update {
+            it.copy(
+                movePhase = MovePhase.IDLE,
+                pendingMovePlan = null,
+                copyProgress = null,
+                copyCancellationRequested = false,
+            )
+        }
+    }
+
     private fun discardCopyPreparation() {
         if (_uiState.value.copyPhase == CopyPhase.COPYING) return
         activeCopyPlan = null
@@ -846,6 +1254,7 @@ class GalleryViewModel(
         private val copyDestinationStore: CopyDestinationStore,
         private val photoCopyExecutor: PhotoCopyExecutor,
         private val copyTreeRelationValidator: CopyTreeRelationValidator,
+        private val photoDeletionPreparer: PhotoDeletionPreparer,
         private val currentDevice: DeviceIdentity,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -859,6 +1268,7 @@ class GalleryViewModel(
                 copyDestinationStore,
                 photoCopyExecutor,
                 copyTreeRelationValidator,
+                photoDeletionPreparer,
                 currentDevice,
             ) as T
         }
@@ -871,4 +1281,9 @@ private data class ActiveDeletion(
     val selection: DeletionSelectionSnapshot,
     val prepared: PreparedPhotoDeletion? = null,
     val finalized: FinalizedPhotoDeletion? = null,
+)
+
+private data class ActiveMove(
+    val plan: PhotoMovePlan,
+    val copyResult: PhotoCopyResult? = null,
 )

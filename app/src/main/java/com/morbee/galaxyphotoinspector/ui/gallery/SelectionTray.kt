@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ internal fun SelectionTray(
     onClearAll: () -> Unit,
     onSelectDestination: () -> Unit,
     onCopyVisibleSelection: () -> Unit,
+    onMoveVisibleSelection: () -> Unit,
     onDeleteSelection: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -141,6 +144,24 @@ internal fun SelectionTray(
                             }
                         )
                     }
+                }
+            }
+            if (copySupported && destination != null) {
+                FilledTonalButton(
+                    onClick = onMoveVisibleSelection,
+                    enabled = controlsEnabled && copyEligibleSelectedCount > 0,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                ) {
+                    Text(
+                        stringResource(
+                            R.string.move_visible_selection,
+                            copyEligibleSelectedCount,
+                        )
+                    )
                 }
             }
         }

@@ -26,13 +26,13 @@ import kotlinx.coroutines.withContext
 class PhotoDeletionCoordinator(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) {
+) : PhotoDeletionPreparer {
     private val applicationContext = context.applicationContext
     private val validator = PhotoDeletionTransactionValidator(
         AndroidCurrentPhotoIdentitySource(applicationContext, ioDispatcher),
     )
 
-    suspend fun prepare(
+    override suspend fun prepare(
         selection: DeletionSelectionSnapshot,
     ): DeletionPreparationResult = withContext(ioDispatcher) {
         require(selection.photos.isNotEmpty()) {

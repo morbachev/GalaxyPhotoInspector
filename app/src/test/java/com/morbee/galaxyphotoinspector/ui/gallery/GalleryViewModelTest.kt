@@ -13,7 +13,10 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.CurrentPhotoIdentity
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
 import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
+import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionPreparer
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveOutcome
 import com.morbee.galaxyphotoinspector.domain.model.DeviceIdentity
 import com.morbee.galaxyphotoinspector.domain.model.FolderAccess
 import com.morbee.galaxyphotoinspector.domain.model.FolderInspection
@@ -611,6 +614,314 @@ class GalleryViewModelTest {
         assertEquals(0, copyExecutions)
     }
 
+    @Test
+    fun selectedMotionMoveExcludesUnknownAndLocksItsImmutableSelection() = runTest {
+        setMainDispatcher()
+        val motion = photo("motion").copy(motionPhotoStatus = MotionPhotoStatus.MOTION)
+        val unknown = photo("unknown").copy(motionPhotoStatus = MotionPhotoStatus.UNKNOWN)
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(motion, unknown)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.selectVisiblePhotos(listOf(motion, unknown))
+
+        viewModel.requestSelectedMotionPhotoMove(listOf(unknown.documentId, motion.documentId))
+        val plan = requireNotNull(viewModel.uiState.value.pendingMovePlan)
+        viewModel.togglePhotoSelection(motion)
+        viewModel.togglePhotoSelection(unknown)
+
+        assertEquals(listOf(motion.documentId), plan.copyPlan.photos.map { it.documentId })
+        assertEquals(setOf(motion.documentId, unknown.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(MovePhase.AWAITING_CONFIRMATION, viewModel.uiState.value.movePhase)
+    }
+
+    @Test
+    fun partialMovePreparesDeletionOnlyForVerifiedCopySuccesses() = runTest {
+        setMainDispatcher()
+        val first = photo("first")
+        val failed = photo("failed")
+        var deletionSelection: DeletionSelectionSnapshot? = null
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(first, failed)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+            copyExecutor = PhotoCopyExecutor { plan, _ ->
+                PhotoCopyResult(
+                    category = plan.category,
+                    destinationName = plan.destination.displayName,
+                    total = 2,
+                    succeeded = 1,
+                    failed = 1,
+                    skipped = 0,
+                    collisionRenamed = 0,
+                    cancelled = false,
+                    issues = emptyList(),
+                    omittedIssueCount = 0,
+                    successfulSourcePhotos = listOf(plan.photos.first()),
+                )
+            },
+            deletionPreparer = PhotoDeletionPreparer { selection ->
+                deletionSelection = selection
+                preparedDeletionResult(selection)
+            },
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.selectVisiblePhotos(listOf(first, failed))
+        viewModel.requestSelectedPhotoMove(listOf(first.documentId, failed.documentId))
+
+        viewModel.confirmMove()
+        advanceUntilIdle()
+
+        assertEquals(listOf(first.documentId), deletionSelection?.photos?.map { it.documentId })
+        assertFalse(deletionSelection?.photos.orEmpty().any { it.documentId == failed.documentId })
+        assertEquals(MovePhase.AWAITING_APP_CONFIRMATION, viewModel.uiState.value.movePhase)
+        assertEquals(DeletionPhase.AWAITING_APP_CONFIRMATION, viewModel.uiState.value.deletionPhase)
+    }
+
+    @Test
+    fun threeVerifiedCopiesProduceExactlyThreeDeletionCandidates() = runTest {
+        setMainDispatcher()
+        val photos = listOf(photo("one"), photo("two"), photo("three"))
+        var deletionSelection: DeletionSelectionSnapshot? = null
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(photos) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+            deletionPreparer = PhotoDeletionPreparer { selection ->
+                deletionSelection = selection
+                preparedDeletionResult(selection)
+            },
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.selectVisiblePhotos(photos)
+        viewModel.requestSelectedPhotoMove(photos.map(PhotoMetadata::documentId))
+
+        viewModel.confirmMove()
+        advanceUntilIdle()
+
+        assertEquals(photos.map(PhotoMetadata::documentId),
+            deletionSelection?.photos?.map { it.documentId })
+    }
+
+    @Test
+    fun movePlanNeverIncludesSelectedPhotosHiddenByCurrentView() = runTest {
+        setMainDispatcher()
+        val visible = listOf(photo("visible-one"), photo("visible-two"))
+        val hidden = photo("hidden")
+        val all = visible + hidden
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(all) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.selectVisiblePhotos(all)
+
+        viewModel.requestSelectedPhotoMove(visible.map(PhotoMetadata::documentId))
+
+        assertEquals(
+            visible.map(PhotoMetadata::documentId),
+            viewModel.uiState.value.pendingMovePlan?.copyPlan?.photos?.map { it.documentId },
+        )
+        assertFalse(
+            viewModel.uiState.value.pendingMovePlan?.copyPlan?.photos.orEmpty()
+                .any { it.documentId == hidden.documentId }
+        )
+    }
+
+    @Test
+    fun hashVerificationFailureNeverPreparesDeletion() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        var deletionPreparations = 0
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(selected)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+            copyExecutor = PhotoCopyExecutor { plan, _ ->
+                successfulCopyResult(plan).copy(
+                    succeeded = 0,
+                    failed = 1,
+                    successfulSourcePhotos = emptyList(),
+                )
+            },
+            deletionPreparer = PhotoDeletionPreparer { selection ->
+                deletionPreparations++
+                preparedDeletionResult(selection)
+            },
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(selected)
+        viewModel.requestSelectedPhotoMove(listOf(selected.documentId))
+
+        viewModel.confirmMove()
+        advanceUntilIdle()
+
+        assertEquals(0, deletionPreparations)
+        assertEquals(PhotoMoveOutcome.COPY_FAILED, viewModel.uiState.value.moveResult?.outcome)
+        assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
+    }
+
+    @Test
+    fun staleSourceAfterCopyFailsClosedAndRetainsOriginals() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(selected)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+            deletionPreparer = PhotoDeletionPreparer {
+                DeletionPreparationResult.StaleOrUnverifiable
+            },
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(selected)
+        viewModel.requestSelectedPhotoMove(listOf(selected.documentId))
+
+        viewModel.confirmMove()
+        advanceUntilIdle()
+
+        assertEquals(PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED,
+            viewModel.uiState.value.moveResult?.outcome)
+        assertEquals(AnalysisResultOrigin.CACHE_ONLY, viewModel.uiState.value.analysisResultOrigin)
+        assertTrue(viewModel.uiState.value.selectedPhotoIds.isEmpty())
+    }
+
+    @Test
+    fun osCancellationAfterVerifiedCopyKeepsCopiesAndOriginalSelection() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(selected)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(selected)
+        viewModel.requestSelectedPhotoMove(listOf(selected.documentId))
+        viewModel.confirmMove()
+        advanceUntilIdle()
+        val prepared = requireNotNull(viewModel.uiState.value.preparedDeletion)
+        assertTrue(viewModel.beginFinalDeletionValidation(prepared))
+        assertNotNull(
+            viewModel.authorizeOsDeleteRequest(
+                FinalizedPhotoDeletion(prepared.selection, prepared.verifiedTargets)
+            )
+        )
+
+        viewModel.onDeleteRequestResult(osConfirmed = false)
+
+        assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
+        assertEquals(PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED,
+            viewModel.uiState.value.moveResult?.outcome)
+        assertEquals(MovePhase.IDLE, viewModel.uiState.value.movePhase)
+        assertEquals(DeletionPhase.IDLE, viewModel.uiState.value.deletionPhase)
+    }
+
+    @Test
+    fun cancelledMoveNeverPreparesOriginalDeletion() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        var deletionPreparations = 0
+        val viewModel = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(selected)) },
+            cache = InMemoryAnalysisCache(),
+            store = FakeFolderSelectionStore(ACCESS),
+            destinationStore = FakeCopyDestinationStore(DESTINATION),
+            copyExecutor = PhotoCopyExecutor { plan, _ ->
+                successfulCopyResult(plan).copy(cancelled = true)
+            },
+            deletionPreparer = PhotoDeletionPreparer { selection ->
+                deletionPreparations++
+                preparedDeletionResult(selection)
+            },
+        )
+        viewModel.initialize()
+        advanceUntilIdle()
+        viewModel.update()
+        advanceUntilIdle()
+        viewModel.togglePhotoSelection(selected)
+        viewModel.requestSelectedPhotoMove(listOf(selected.documentId))
+
+        viewModel.confirmMove()
+        advanceUntilIdle()
+
+        assertEquals(0, deletionPreparations)
+        assertEquals(PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED,
+            viewModel.uiState.value.moveResult?.outcome)
+        assertEquals(setOf(selected.documentId), viewModel.uiState.value.selectedPhotoIds)
+    }
+
+    @Test
+    fun recreatedViewModelNeverRestoresOrStartsMove() = runTest {
+        setMainDispatcher()
+        val selected = photo("selected")
+        val cache = InMemoryAnalysisCache()
+        val sourceStore = FakeFolderSelectionStore(ACCESS)
+        val destinationStore = FakeCopyDestinationStore(DESTINATION)
+        val old = viewModel(
+            repository = PhotoTreeRepository { _, _ -> inspection(listOf(selected)) },
+            cache = cache,
+            store = sourceStore,
+            destinationStore = destinationStore,
+        )
+        old.initialize()
+        advanceUntilIdle()
+        old.update()
+        advanceUntilIdle()
+        old.togglePhotoSelection(selected)
+        old.requestSelectedPhotoMove(listOf(selected.documentId))
+        assertEquals(MovePhase.AWAITING_CONFIRMATION, old.uiState.value.movePhase)
+        var copyExecutions = 0
+
+        val recreated = viewModel(
+            repository = PhotoTreeRepository { _, _ -> error("must not rescan") },
+            cache = cache,
+            store = sourceStore,
+            destinationStore = destinationStore,
+            copyExecutor = PhotoCopyExecutor { plan, _ ->
+                copyExecutions++
+                successfulCopyResult(plan)
+            },
+        )
+        recreated.initialize()
+        advanceUntilIdle()
+
+        assertEquals(MovePhase.IDLE, recreated.uiState.value.movePhase)
+        assertNull(recreated.uiState.value.pendingMovePlan)
+        assertEquals(0, copyExecutions)
+    }
+
     private suspend fun TestScope.currentViewModel(
         vararg photos: PhotoMetadata,
     ): GalleryViewModel {
@@ -638,6 +949,7 @@ class GalleryViewModelTest {
         copyTreeValidator: CopyTreeRelationValidator = CopyTreeRelationValidator { _, _, _ ->
             CopyTreeRelation.DISJOINT
         },
+        deletionPreparer: PhotoDeletionPreparer = successfulDeletionPreparer(),
     ): GalleryViewModel = GalleryViewModel(
         analysisEngine = FolderAnalysisEngine(
             photoTreeRepository = repository,
@@ -650,6 +962,7 @@ class GalleryViewModelTest {
         copyDestinationStore = destinationStore,
         photoCopyExecutor = copyExecutor,
         copyTreeRelationValidator = copyTreeValidator,
+        photoDeletionPreparer = deletionPreparer,
         currentDevice = DeviceIdentity("samsung", "SM-S938B"),
     )
 
@@ -733,7 +1046,32 @@ private fun successfulCopyResult(plan: PhotoCopyPlan) = PhotoCopyResult(
     cancelled = false,
     issues = emptyList(),
     omittedIssueCount = 0,
+    successfulSourcePhotos = plan.photos,
 )
+
+private fun successfulDeletionPreparer() = PhotoDeletionPreparer { selection ->
+    preparedDeletionResult(selection)
+}
+
+private fun preparedDeletionResult(selection: DeletionSelectionSnapshot) =
+    DeletionPreparationResult.Ready(
+        PreparedPhotoDeletion(
+            selection,
+            selection.photos.mapIndexed { index, photo ->
+                CurrentPhotoIdentity(
+                    documentId = photo.documentId,
+                    documentUri = photo.documentUri,
+                    displayName = photo.displayName,
+                    mimeType = photo.mimeType,
+                    sizeBytes = photo.sizeBytes,
+                    lastModifiedMillis = photo.lastModifiedMillis,
+                    mediaUri = "content://media/external/images/media/${index + 1}",
+                    mediaStoreVolume = "external",
+                    mediaStoreId = index + 1L,
+                )
+            },
+        )
+    )
 
 private val ACCESS = FolderAccess(TREE, canWrite = false, documentId = "primary:DCIM")
 private val DESTINATION = CopyDestinationAccess(

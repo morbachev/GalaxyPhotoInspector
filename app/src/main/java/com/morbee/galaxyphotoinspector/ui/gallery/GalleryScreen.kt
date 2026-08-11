@@ -81,6 +81,9 @@ import com.morbee.galaxyphotoinspector.data.deletion.DeletionFinalizationResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveOutcome
+import com.morbee.galaxyphotoinspector.data.move.PhotoMovePlan
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveResult
 import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
 import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
 import com.morbee.galaxyphotoinspector.domain.analysis.MotionPhotoDiagnosticAnalyzer
@@ -119,7 +122,6 @@ fun GalleryRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
-    var preparedDeletion by remember { mutableStateOf<PreparedPhotoDeletion?>(null) }
     var deletionPreparationFailed by remember { mutableStateOf(false) }
     var diagnosticState by remember {
         mutableStateOf<MotionPhotoDiagnosticUiState>(MotionPhotoDiagnosticUiState.Idle)
@@ -172,6 +174,9 @@ fun GalleryRoute(
         onRequestSelectedMotionCopy = viewModel::requestSelectedMotionPhotoCopy,
         onRequestSelectedCompressionCopy = viewModel::requestSelectedCompressionCopy,
         onRequestSelectedPhotoCopy = viewModel::requestSelectedPhotoCopy,
+        onRequestSelectedMotionMove = viewModel::requestSelectedMotionPhotoMove,
+        onRequestSelectedCompressionMove = viewModel::requestSelectedCompressionMove,
+        onRequestSelectedPhotoMove = viewModel::requestSelectedPhotoMove,
         onCancelCopy = viewModel::cancelCopy,
         onTogglePhotoSelection = viewModel::togglePhotoSelection,
         onSelectVisiblePhotos = viewModel::selectVisiblePhotos,
@@ -187,9 +192,7 @@ fun GalleryRoute(
                     try {
                         when (val result = deletionCoordinator.prepare(selection)) {
                             is DeletionPreparationResult.Ready -> {
-                                if (viewModel.acceptPreparedDeletion(result.prepared)) {
-                                    preparedDeletion = result.prepared
-                                }
+                                viewModel.acceptPreparedDeletion(result.prepared)
                             }
 
                             DeletionPreparationResult.StaleOrUnverifiable -> {
@@ -258,23 +261,33 @@ fun GalleryRoute(
             )
         }
     }
+    if (uiState.movePhase == MovePhase.AWAITING_CONFIRMATION) {
+        uiState.pendingMovePlan?.let { plan ->
+            MoveConfirmationDialog(
+                plan = plan,
+                onDismiss = viewModel::cancelCopy,
+                onConfirm = viewModel::confirmMove,
+            )
+        }
+    }
     uiState.copyResult?.let { result ->
         CopyResultDialog(result = result, onDismiss = viewModel::dismissCopyResult)
     }
+    uiState.moveResult?.let { result ->
+        MoveResultDialog(result = result, onDismiss = viewModel::dismissMoveResult)
+    }
 
-    preparedDeletion?.let { prepared ->
+    uiState.preparedDeletion?.let { prepared ->
         DeleteConfirmationDialog(
             prepared = prepared,
+            isMove = uiState.movePhase == MovePhase.AWAITING_APP_CONFIRMATION,
             onDismiss = {
-                preparedDeletion = null
                 viewModel.cancelPreparedDeletion()
             },
             onConfirm = {
                 if (!viewModel.beginFinalDeletionValidation(prepared)) {
-                    preparedDeletion = null
                     return@DeleteConfirmationDialog
                 }
-                preparedDeletion = null
                 coroutineScope.launch {
                     try {
                         when (val result = deletionCoordinator.finalize(prepared)) {
@@ -330,6 +343,9 @@ fun GalleryScreen(
     onRequestSelectedMotionCopy: (List<String>) -> Unit,
     onRequestSelectedCompressionCopy: (List<String>) -> Unit,
     onRequestSelectedPhotoCopy: (List<String>) -> Unit,
+    onRequestSelectedMotionMove: (List<String>) -> Unit,
+    onRequestSelectedCompressionMove: (List<String>) -> Unit,
+    onRequestSelectedPhotoMove: (List<String>) -> Unit,
     onCancelCopy: () -> Unit,
     onTogglePhotoSelection: (PhotoMetadata) -> Unit,
     onSelectVisiblePhotos: (List<PhotoMetadata>) -> Unit,
@@ -559,6 +575,9 @@ fun GalleryScreen(
             uiState.copyError?.let { error ->
                 SafetyNotice(error.displayName())
             }
+            uiState.moveError?.let { error ->
+                SafetyNotice(error.displayName())
+            }
             if (uiState.selectionLimitReached) {
                 SafetyNotice(text = stringResource(R.string.selection_capacity_limit))
             } else if (uiState.deleteSelectionExceedsBatchLimit) {
@@ -742,6 +761,17 @@ fun GalleryScreen(
                             GalleryView.MANUAL,
                             GalleryView.DUPLICATE_DETAIL,
                             -> onRequestSelectedPhotoCopy(activePhotoIds)
+                            else -> Unit
+                        }
+                    },
+                    onMoveVisibleSelection = {
+                        when (view) {
+                            GalleryView.MOTION -> onRequestSelectedMotionMove(activePhotoIds)
+                            GalleryView.COMPRESSION ->
+                                onRequestSelectedCompressionMove(activePhotoIds)
+                            GalleryView.MANUAL,
+                            GalleryView.DUPLICATE_DETAIL,
+                            -> onRequestSelectedPhotoMove(activePhotoIds)
                             else -> Unit
                         }
                     },
@@ -1154,6 +1184,11 @@ private fun CopyDestinationOverviewCard(
 @Composable
 private fun CurrentAnalysisStateCard(uiState: GalleryUiState) {
     val (label, supporting, containerColor) = when {
+        uiState.movePhase != MovePhase.IDLE -> Triple(
+            stringResource(R.string.state_moving),
+            stringResource(R.string.state_moving_supporting),
+            MaterialTheme.colorScheme.tertiaryContainer,
+        )
         uiState.deletionControlsLocked -> Triple(
             stringResource(R.string.state_deletion),
             stringResource(R.string.state_deletion_supporting),
@@ -2481,6 +2516,7 @@ private fun ManualOrganizeScreen(
 @Composable
 private fun DeleteConfirmationDialog(
     prepared: PreparedPhotoDeletion,
+    isMove: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -2488,7 +2524,14 @@ private fun DeleteConfirmationDialog(
         // Deletion policy A: Back/outside-tap never navigates or mutates transaction state.
         // The user can still abort explicitly with the visible cancel button.
         onDismissRequest = {},
-        title = { Text(stringResource(R.string.delete_confirmation_title)) },
+        title = {
+            Text(
+                stringResource(
+                    if (isMove) R.string.move_delete_confirmation_title
+                    else R.string.delete_confirmation_title
+                )
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.delete_confirmation_count, prepared.selectedCount))
@@ -2519,16 +2562,76 @@ private fun DeleteConfirmationDialog(
                         }
                     }
                 }
-                Text(stringResource(R.string.delete_confirmation_warning))
+                Text(
+                    stringResource(
+                        if (isMove) R.string.move_delete_confirmation_warning
+                        else R.string.delete_confirmation_warning
+                    )
+                )
             }
         },
         confirmButton = {
             Button(onClick = onConfirm) {
-                Text(stringResource(R.string.open_os_delete_confirmation))
+                Text(
+                    stringResource(
+                        if (isMove) R.string.open_os_move_confirmation
+                        else R.string.open_os_delete_confirmation
+                    )
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+}
+
+@Composable
+private fun MoveConfirmationDialog(
+    plan: PhotoMovePlan,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.move_confirmation_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetadataLine(
+                    stringResource(R.string.copy_category_label),
+                    plan.copyPlan.category.displayName(),
+                )
+                MetadataLine(
+                    stringResource(R.string.move_target_count),
+                    "%,d".format(Locale.JAPAN, plan.copyPlan.photos.size),
+                )
+                MetadataLine(
+                    stringResource(R.string.estimated_total_capacity),
+                    formatFileSize(plan.totalBytes),
+                )
+                MetadataLine(
+                    stringResource(R.string.copy_destination_label),
+                    plan.copyPlan.destination.displayName ?: stringResource(R.string.unknown),
+                )
+                Text(
+                    stringResource(R.string.move_confirmation_pipeline),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    stringResource(R.string.move_confirmation_safety_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(stringResource(R.string.confirm_move_items, plan.copyPlan.photos.size))
+            }
         },
     )
 }
@@ -2624,6 +2727,67 @@ private fun CopyResultDialog(
                     val hidden = result.omittedIssueCount +
                         (result.issues.size - MAX_COPY_RESULT_ISSUES).coerceAtLeast(0)
                     if (hidden > 0) Text(stringResource(R.string.copy_issue_omitted, hidden))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+@Composable
+private fun MoveResultDialog(
+    result: PhotoMoveResult,
+    onDismiss: () -> Unit,
+) {
+    val copy = result.copyResult
+    val title = when (result.outcome) {
+        PhotoMoveOutcome.COMPLETED -> R.string.move_completed_title
+        PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED ->
+            R.string.move_originals_retained_title
+        PhotoMoveOutcome.COPY_CANCELLED -> R.string.move_cancelled_title
+        PhotoMoveOutcome.COPY_FAILED -> R.string.move_failed_title
+    }
+    val explanation = when (result.outcome) {
+        PhotoMoveOutcome.COMPLETED -> R.string.move_completed_message
+        PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED ->
+            R.string.move_originals_retained_message
+        PhotoMoveOutcome.COPY_CANCELLED -> R.string.move_cancelled_message
+        PhotoMoveOutcome.COPY_FAILED -> R.string.move_failed_message
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(title)) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(stringResource(explanation))
+                HorizontalDivider()
+                MetadataLine(stringResource(R.string.copy_target_count), copy.total.toString())
+                MetadataLine(stringResource(R.string.copy_success_count), copy.succeeded.toString())
+                MetadataLine(stringResource(R.string.copy_failure_count), copy.failed.toString())
+                MetadataLine(stringResource(R.string.copy_skipped_count), copy.skipped.toString())
+                MetadataLine(
+                    stringResource(R.string.move_delete_candidate_count),
+                    result.deletionCandidateCount.toString(),
+                )
+                if (copy.issues.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        stringResource(R.string.copy_issue_details),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    copy.issues.take(MAX_COPY_RESULT_ISSUES).forEach { issue ->
+                        Text(
+                            "${issue.displayName}: ${issue.kind.displayName()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         },
@@ -2732,9 +2896,21 @@ private fun CopyProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit) {
         ) {
             Text(
                 if (uiState.copyCancellationRequested) {
-                    stringResource(R.string.copy_cancelling)
+                    stringResource(
+                        if (uiState.movePhase == MovePhase.COPYING) {
+                            R.string.move_copy_cancelling
+                        } else {
+                            R.string.copy_cancelling
+                        }
+                    )
                 } else {
-                    stringResource(R.string.copy_in_progress)
+                    stringResource(
+                        if (uiState.movePhase == MovePhase.COPYING) {
+                            R.string.move_copy_in_progress
+                        } else {
+                            R.string.copy_in_progress
+                        }
+                    )
                 },
                 fontWeight = FontWeight.Bold,
             )
@@ -2763,7 +2939,15 @@ private fun CopyProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit) {
                 onClick = onCancel,
                 enabled = !uiState.copyCancellationRequested,
             ) {
-                Text(stringResource(R.string.cancel_copy))
+                Text(
+                    stringResource(
+                        if (uiState.movePhase == MovePhase.COPYING) {
+                            R.string.cancel_move
+                        } else {
+                            R.string.cancel_copy
+                        }
+                    )
+                )
             }
         }
     }
@@ -2982,6 +3166,14 @@ private fun CopyError.displayName(): String = when (this) {
         stringResource(R.string.copy_error_destination_missing)
     CopyError.NO_ELIGIBLE_PHOTOS -> stringResource(R.string.copy_error_no_targets)
     CopyError.COPY_FAILED -> stringResource(R.string.copy_error_failed)
+}
+
+@Composable
+private fun MoveError.displayName(): String = when (this) {
+    MoveError.DESTINATION_NOT_SELECTED -> stringResource(R.string.move_error_destination_missing)
+    MoveError.NO_ELIGIBLE_PHOTOS -> stringResource(R.string.move_error_no_targets)
+    MoveError.TOO_MANY_PHOTOS -> stringResource(R.string.move_error_too_many)
+    MoveError.PREPARATION_FAILED -> stringResource(R.string.move_error_preparation_failed)
 }
 
 @Composable

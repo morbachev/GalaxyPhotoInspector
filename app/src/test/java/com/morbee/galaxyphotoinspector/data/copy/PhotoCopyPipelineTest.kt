@@ -26,6 +26,10 @@ class PhotoCopyPipelineTest {
 
         assertEquals(1, result.succeeded)
         assertEquals(0, result.failed)
+        assertEquals(
+            listOf("$SOURCE_TREE_ID/a.jpg"),
+            result.successfulSourcePhotos.map { it.documentId },
+        )
         assertArrayEquals(bytes, gateway.completedBytes.single())
         assertEquals(
             listOf(
@@ -51,6 +55,10 @@ class PhotoCopyPipelineTest {
         assertEquals(1, result.failed)
         assertEquals(0, result.skipped)
         assertTrue(result.issues.any { it.kind == CopyIssueKind.DESTINATION_WRITE_FAILED })
+        assertEquals(
+            listOf("$SOURCE_TREE_ID/a.jpg", "$SOURCE_TREE_ID/c.jpg"),
+            result.successfulSourcePhotos.map { it.documentId },
+        )
     }
 
     @Test

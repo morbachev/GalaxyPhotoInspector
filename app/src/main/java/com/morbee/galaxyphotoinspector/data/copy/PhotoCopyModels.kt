@@ -138,6 +138,8 @@ data class PhotoCopyResult(
     val cancelled: Boolean,
     val issues: List<CopyIssue>,
     val omittedIssueCount: Int,
+    /** Exact immutable source snapshots whose destination copies passed size and SHA-256 checks. */
+    val successfulSourcePhotos: List<CopyPhotoSnapshot> = emptyList(),
 )
 
 fun interface PhotoCopyExecutor {

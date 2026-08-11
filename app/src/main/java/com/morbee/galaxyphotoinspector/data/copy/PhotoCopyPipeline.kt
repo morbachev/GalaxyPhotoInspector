@@ -173,7 +173,7 @@ internal class PhotoCopyPipeline(
             }
             gateway.completeDestination(created)
             completed = true
-            results.succeeded(safeName != photo.displayName)
+            results.succeeded(photo, safeName != photo.displayName)
         } catch (exception: CancellationException) {
             throw exception
         } catch (failure: CopyIoFailure) {
@@ -240,9 +240,11 @@ private class ResultAccumulator(private val plan: PhotoCopyPlan) {
     private var collisionRenamed = 0
     private var omittedIssues = 0
     private val issues = ArrayList<CopyIssue>()
+    private val successfulSourcePhotos = ArrayList<CopyPhotoSnapshot>()
 
-    fun succeeded(renamed: Boolean) {
+    fun succeeded(photo: CopyPhotoSnapshot, renamed: Boolean) {
         succeeded++
+        successfulSourcePhotos += photo
         if (renamed) collisionRenamed++
     }
 
@@ -283,6 +285,9 @@ private class ResultAccumulator(private val plan: PhotoCopyPlan) {
         cancelled = cancelled,
         issues = issues.toList(),
         omittedIssueCount = omittedIssues,
+        successfulSourcePhotos = java.util.Collections.unmodifiableList(
+            ArrayList(successfulSourcePhotos)
+        ),
     )
 
     fun failEveryItem(

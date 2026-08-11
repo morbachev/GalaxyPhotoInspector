@@ -35,6 +35,7 @@ class SelectionTrayInstrumentedTest {
                     onClearAll = {},
                     onSelectDestination = {},
                     onCopyVisibleSelection = {},
+                    onMoveVisibleSelection = {},
                     onDeleteSelection = {},
                 )
             }
@@ -58,6 +59,7 @@ class SelectionTrayInstrumentedTest {
                     onClearAll = {},
                     onSelectDestination = {},
                     onCopyVisibleSelection = {},
+                    onMoveVisibleSelection = {},
                     onDeleteSelection = {},
                 )
             }
@@ -70,6 +72,7 @@ class SelectionTrayInstrumentedTest {
     fun trayActionsRemainExplicitAndCopyOnlyCurrentVisibleSelection() {
         var clears = 0
         var copies = 0
+        var moves = 0
         composeRule.setContent {
             MaterialTheme {
                 SelectionTray(
@@ -88,6 +91,7 @@ class SelectionTrayInstrumentedTest {
                     onClearAll = { clears++ },
                     onSelectDestination = {},
                     onCopyVisibleSelection = { copies++ },
+                    onMoveVisibleSelection = { moves++ },
                     onDeleteSelection = {},
                 )
             }
@@ -95,8 +99,10 @@ class SelectionTrayInstrumentedTest {
 
         composeRule.onNodeWithText("すべて解除").performClick()
         composeRule.onNodeWithText("表示中の選択2枚をコピー").performClick()
+        composeRule.onNodeWithText("選択中の表示対象 2件を検証して移動").performClick()
 
         assertEquals(1, clears)
         assertEquals(1, copies)
+        assertEquals(1, moves)
     }
 }
