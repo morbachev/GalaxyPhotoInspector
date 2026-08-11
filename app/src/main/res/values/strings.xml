@@ -12,6 +12,9 @@
     <string name="viewer_selected_count">%1$,d枚選択中</string>
     <string name="viewer_metadata_summary">%1$s · %2$s · Motion: %3$s</string>
     <string name="viewer_zoom_hint">ピンチで拡大・移動／ダブルタップで拡大・リセット</string>
+    <string name="motion_playback_start">▶ Motion Photo</string>
+    <string name="motion_playback_stop">■ 再生を終了</string>
+    <string name="motion_playback_failed">現在の写真を再検証できないか、このProviderでは範囲再生できません。写真は変更していません。</string>
     <string name="viewer_select">○ 選択</string>
     <string name="viewer_selected">● 選択済み</string>
     <string name="select_photo_for_actions">写真を選択または選択解除</string>

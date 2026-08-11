@@ -1,6 +1,10 @@
 package com.morbee.galaxyphotoinspector.ui.gallery
 
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -26,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,13 +52,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.morbee.galaxyphotoinspector.R
+import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
+import com.morbee.galaxyphotoinspector.data.playback.MotionPlaybackPreparationResult
 import com.morbee.galaxyphotoinspector.domain.model.DeviceOrigin
 import com.morbee.galaxyphotoinspector.domain.model.MotionPhotoStatus
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import com.morbee.galaxyphotoinspector.ui.thumbnail.PhotoThumbnailLoader
 import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailResult
+import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailFailureReason
 import com.morbee.galaxyphotoinspector.ui.thumbnail.ThumbnailPurpose
 import com.morbee.galaxyphotoinspector.ui.thumbnail.rememberThumbnailRequest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -63,6 +75,7 @@ internal fun PhotoViewerScreen(
     session: PhotoViewerSession,
     selectedTree: TreeReference,
     thumbnailLoader: PhotoThumbnailLoader,
+    playbackCoordinator: MotionPhotoPlaybackCoordinator,
     selectedPhotoIds: Set<String>,
     selectionEnabled: Boolean,
     controlsEnabled: Boolean,
@@ -135,8 +148,10 @@ internal fun PhotoViewerScreen(
                         photo = photo,
                         selectedTree = selectedTree,
                         loader = thumbnailLoader,
-                        onZoomChanged = { zoomed ->
-                            if (zoomed) {
+                        playbackCoordinator = playbackCoordinator,
+                        controlsEnabled = controlsEnabled,
+                        onInteractionLockChanged = { locked ->
+                            if (locked) {
                                 zoomedPage = page
                             } else if (zoomedPage == page) {
                                 zoomedPage = null
@@ -163,12 +178,85 @@ private fun ProgressiveZoomablePhoto(
     photo: PhotoMetadata,
     selectedTree: TreeReference,
     loader: PhotoThumbnailLoader,
-    onZoomChanged: (Boolean) -> Unit,
+    playbackCoordinator: MotionPhotoPlaybackCoordinator,
+    controlsEnabled: Boolean,
+    onInteractionLockChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var viewport by remember(photo.documentId) { mutableStateOf(IntSize.Zero) }
     var zoom by remember(photo.documentId) { mutableStateOf(ViewerZoomState()) }
-    LaunchedEffect(zoom.isZoomed) { onZoomChanged(zoom.isZoomed) }
+    var playbackState by remember(photo.documentId) {
+        mutableStateOf(MotionPlaybackUiState.IDLE)
+    }
+    var surfaceHolder by remember(photo.documentId) { mutableStateOf<SurfaceHolder?>(null) }
+    var mediaPlayer by remember(photo.documentId) { mutableStateOf<MediaPlayer?>(null) }
+    val playbackBusy = playbackState == MotionPlaybackUiState.PREPARING ||
+        playbackState == MotionPlaybackUiState.PLAYING
+    LaunchedEffect(zoom.isZoomed, playbackBusy) {
+        onInteractionLockChanged(zoom.isZoomed || playbackBusy)
+    }
+    val releasePlayback: (MotionPlaybackUiState) -> Unit = { nextState ->
+        val player = mediaPlayer
+        mediaPlayer = null
+        if (player != null) runCatching { player.release() }
+        playbackState = nextState
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, photo.documentId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                releasePlayback(MotionPlaybackUiState.IDLE)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            val player = mediaPlayer
+            mediaPlayer = null
+            if (player != null) runCatching { player.release() }
+        }
+    }
+
+    LaunchedEffect(playbackState, surfaceHolder, photo.documentId) {
+        val holder = surfaceHolder
+        if (playbackState != MotionPlaybackUiState.PREPARING ||
+            holder == null || mediaPlayer != null
+        ) return@LaunchedEffect
+        val player = MediaPlayer()
+        mediaPlayer = player
+        player.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+        )
+        player.setDisplay(holder)
+        player.setOnPreparedListener { prepared ->
+            if (mediaPlayer === prepared && playbackState == MotionPlaybackUiState.PREPARING) {
+                playbackState = MotionPlaybackUiState.PLAYING
+                prepared.start()
+            }
+        }
+        player.setOnCompletionListener { completed ->
+            if (mediaPlayer === completed) releasePlayback(MotionPlaybackUiState.IDLE)
+        }
+        player.setOnErrorListener { failed, _, _ ->
+            if (mediaPlayer === failed) releasePlayback(MotionPlaybackUiState.FAILED)
+            true
+        }
+        when (playbackCoordinator.configure(player, photo, selectedTree)) {
+            MotionPlaybackPreparationResult.READY -> {
+                if (mediaPlayer === player) {
+                    runCatching { player.prepareAsync() }.onFailure {
+                        releasePlayback(MotionPlaybackUiState.FAILED)
+                    }
+                }
+            }
+            MotionPlaybackPreparationResult.STALE_OR_UNVERIFIABLE,
+            MotionPlaybackPreparationResult.UNSUPPORTED_SOURCE,
+            -> if (mediaPlayer === player) releasePlayback(MotionPlaybackUiState.FAILED)
+        }
+    }
 
     val previewRequest = rememberThumbnailRequest(
         photo = photo,
@@ -204,7 +292,8 @@ private fun ProgressiveZoomablePhoto(
         modifier = modifier
             .background(Color.Black)
             .onSizeChanged { viewport = it }
-            .pointerInput(photo.documentId, zoom.isZoomed, viewport) {
+            .pointerInput(photo.documentId, zoom.isZoomed, viewport, playbackBusy) {
+                if (playbackBusy) return@pointerInput
                 if (zoom.isZoomed) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
                         zoom = zoom.transformed(
@@ -253,7 +342,32 @@ private fun ProgressiveZoomablePhoto(
             .graphicsLayer { clip = true },
         contentAlignment = Alignment.Center,
     ) {
-        if (displayed != null) {
+        if (playbackBusy) {
+            AndroidView(
+                factory = { context ->
+                    SurfaceView(context).also { view ->
+                        view.holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                surfaceHolder = holder
+                            }
+
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int,
+                            ) = Unit
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                if (surfaceHolder === holder) surfaceHolder = null
+                                releasePlayback(MotionPlaybackUiState.IDLE)
+                            }
+                        })
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (displayed != null) {
             Image(
                 bitmap = displayed.asImageBitmap(),
                 contentDescription = stringResource(R.string.photo_thumbnail_description),
@@ -270,7 +384,7 @@ private fun ProgressiveZoomablePhoto(
         } else {
             when {
                 previewResult is ThumbnailResult.Failed -> Text(
-                    stringResource(R.string.thumbnail_unavailable),
+                    (previewResult as ThumbnailResult.Failed).reason.viewerMessage(),
                     color = Color.White,
                 )
                 else -> CircularProgressIndicator(color = Color.White)
@@ -285,7 +399,61 @@ private fun ProgressiveZoomablePhoto(
                 strokeWidth = 2.dp,
             )
         }
+        if (photo.motionPhotoStatus == MotionPhotoStatus.MOTION) {
+            FilledTonalButton(
+                onClick = {
+                    if (playbackBusy) {
+                        releasePlayback(MotionPlaybackUiState.IDLE)
+                    } else {
+                        zoom = ViewerZoomState()
+                        playbackState = MotionPlaybackUiState.PREPARING
+                    }
+                },
+                enabled = controlsEnabled,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp),
+            ) {
+                Text(
+                    if (playbackBusy) {
+                        stringResource(R.string.motion_playback_stop)
+                    } else {
+                        stringResource(R.string.motion_playback_start)
+                    }
+                )
+            }
+        }
+        if (playbackState == MotionPlaybackUiState.PREPARING) {
+            CircularProgressIndicator(color = Color.White)
+        }
+        if (playbackState == MotionPlaybackUiState.FAILED) {
+            Text(
+                stringResource(R.string.motion_playback_failed),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(16.dp),
+                color = Color.White,
+            )
+        }
     }
+}
+
+private enum class MotionPlaybackUiState {
+    IDLE,
+    PREPARING,
+    PLAYING,
+    FAILED,
+}
+
+@Composable
+private fun ThumbnailFailureReason.viewerMessage(): String = when (this) {
+    ThumbnailFailureReason.STALE_SOURCE -> stringResource(R.string.thumbnail_stale)
+    ThumbnailFailureReason.MISSING -> stringResource(R.string.thumbnail_missing)
+    ThumbnailFailureReason.ACCESS_DENIED,
+    ThumbnailFailureReason.INVALID_SCOPE,
+    -> stringResource(R.string.thumbnail_access_unavailable)
+    ThumbnailFailureReason.UNSUPPORTED -> stringResource(R.string.thumbnail_unsupported)
+    ThumbnailFailureReason.UNAVAILABLE -> stringResource(R.string.thumbnail_unavailable)
 }
 
 @Composable

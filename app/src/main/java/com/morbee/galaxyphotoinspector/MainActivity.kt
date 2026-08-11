@@ -12,6 +12,7 @@ import com.morbee.galaxyphotoinspector.data.copy.SafCopyDestinationStore
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidMotionPhotoDiagnosticAnalyzer
+import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
 import com.morbee.galaxyphotoinspector.data.saf.SafFolderSelectionStore
 import com.morbee.galaxyphotoinspector.data.saf.SafPhotoTreeRepository
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
@@ -33,6 +34,9 @@ class MainActivity : ComponentActivity() {
     }
     private val photoThumbnailLoader by lazy {
         AndroidPhotoThumbnailLoader(applicationContext)
+    }
+    private val motionPhotoPlaybackCoordinator by lazy {
+        MotionPhotoPlaybackCoordinator(applicationContext)
     }
 
     private val galleryViewModel: GalleryViewModel by viewModels {
@@ -63,6 +67,7 @@ class MainActivity : ComponentActivity() {
                     viewModel = galleryViewModel,
                     deletionCoordinator = photoDeletionCoordinator,
                     motionPhotoDiagnosticAnalyzer = motionPhotoDiagnosticAnalyzer,
+                    motionPhotoPlaybackCoordinator = motionPhotoPlaybackCoordinator,
                     thumbnailLoader = photoThumbnailLoader,
                 )
             }

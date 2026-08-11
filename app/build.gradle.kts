@@ -349,6 +349,28 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         check(forbiddenThumbnailIo.none(thumbnailFile::contains)) {
             "Thumbnail loading must use only ContentResolver.loadThumbnail and metadata query."
         }
+
+        val playbackFile = sourceFiles.single {
+            it.invariantSeparatorsPath.endsWith(
+                "/data/playback/MotionPhotoPlaybackCoordinator.kt"
+            )
+        }.readText()
+        check(playbackFile.split("player.setDataSource(").size - 1 == 1) {
+            "The read-only FD range player data source must have exactly one isolated call site."
+        }
+        check(playbackFile.split("resolver.openFileDescriptor(documentUri, \"r\", signal)").size - 1 == 1) {
+            "Motion playback must open exactly one read-only source descriptor."
+        }
+        val forbiddenPlaybackIo = setOf(
+            "openOutputStream",
+            "DocumentsContract.createDocument",
+            "DocumentsContract.deleteDocument",
+            "MediaStore.",
+            "File(",
+        )
+        check(forbiddenPlaybackIo.none(playbackFile::contains)) {
+            "Motion playback must not create, mutate, delete, or globally query media."
+        }
     }
 
     private data class MediaStoreUsage(val path: String, val member: String)

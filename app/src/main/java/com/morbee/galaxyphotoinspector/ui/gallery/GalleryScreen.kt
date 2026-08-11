@@ -81,6 +81,7 @@ import com.morbee.galaxyphotoinspector.data.deletion.DeletionFinalizationResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
+import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
 import com.morbee.galaxyphotoinspector.data.saf.OpenDocumentTreeGrant
 import com.morbee.galaxyphotoinspector.domain.analysis.MotionPhotoDiagnosticAnalyzer
 import com.morbee.galaxyphotoinspector.domain.model.AnalysisPhase
@@ -112,6 +113,7 @@ fun GalleryRoute(
     viewModel: GalleryViewModel,
     deletionCoordinator: PhotoDeletionCoordinator,
     motionPhotoDiagnosticAnalyzer: MotionPhotoDiagnosticAnalyzer,
+    motionPhotoPlaybackCoordinator: MotionPhotoPlaybackCoordinator,
     thumbnailLoader: PhotoThumbnailLoader,
     modifier: Modifier = Modifier,
 ) {
@@ -242,6 +244,7 @@ fun GalleryRoute(
             diagnosticJob = null
             diagnosticState = MotionPhotoDiagnosticUiState.Idle
         },
+        motionPhotoPlaybackCoordinator = motionPhotoPlaybackCoordinator,
         thumbnailLoader = thumbnailLoader,
         modifier = modifier,
     )
@@ -340,6 +343,7 @@ fun GalleryScreen(
     onRequestMotionDiagnostic: (PhotoMetadata) -> Unit,
     onCopyMotionDiagnostic: () -> Unit,
     onCloseMotionDiagnostic: () -> Unit,
+    motionPhotoPlaybackCoordinator: MotionPhotoPlaybackCoordinator,
     thumbnailLoader: PhotoThumbnailLoader,
     modifier: Modifier = Modifier,
 ) {
@@ -582,6 +586,7 @@ fun GalleryScreen(
                 manualGridState = manualGridState,
                 duplicateGroupListState = duplicateGroupListState,
                 duplicateDetailGridState = duplicateDetailGridState,
+                motionPhotoPlaybackCoordinator = motionPhotoPlaybackCoordinator,
                 thumbnailLoader = thumbnailLoader,
                 onSelectFolder = onSelectFolder,
                 onUpdate = onUpdate,
@@ -770,6 +775,7 @@ private fun GalleryBody(
     manualGridState: LazyGridState,
     duplicateGroupListState: LazyListState,
     duplicateDetailGridState: LazyGridState,
+    motionPhotoPlaybackCoordinator: MotionPhotoPlaybackCoordinator,
     thumbnailLoader: PhotoThumbnailLoader,
     onSelectFolder: () -> Unit,
     onUpdate: () -> Unit,
@@ -927,6 +933,7 @@ private fun GalleryBody(
             session = session,
             selectedTree = requireNotNull(uiState.folderAccess).tree,
             thumbnailLoader = thumbnailLoader,
+            playbackCoordinator = motionPhotoPlaybackCoordinator,
             selectedPhotoIds = uiState.selectedPhotoIds,
             selectionEnabled = uiState.canSelectForDeletion,
             controlsEnabled = controlsEnabled,

@@ -5,6 +5,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import com.morbee.galaxyphotoinspector.ui.gallery.PhotoViewerOrigin
@@ -44,6 +46,9 @@ class PhotoViewerInstrumentedTest {
 
             override fun clearMemory() = Unit
         }
+        val playbackCoordinator = MotionPhotoPlaybackCoordinator(
+            InstrumentationRegistry.getInstrumentation().targetContext
+        )
 
         composeRule.setContent {
             MaterialTheme {
@@ -51,6 +56,7 @@ class PhotoViewerInstrumentedTest {
                     session = session,
                     selectedTree = TreeReference("content://selected/tree/root"),
                     thumbnailLoader = loader,
+                    playbackCoordinator = playbackCoordinator,
                     selectedPhotoIds = emptySet(),
                     selectionEnabled = true,
                     controlsEnabled = true,
