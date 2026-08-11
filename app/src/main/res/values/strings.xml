@@ -54,6 +54,7 @@
     <string name="analysis_in_progress">解析中</string>
     <string name="discovery_progress">確認 %1$,d件 / 画像 %2$,d件 / スキップ %3$,d件</string>
     <string name="analysis_progress_count">%1$,d / %2$,d件 / スキップ %3$,d件</string>
+    <string name="incremental_analysis_progress">再利用 %1$,d件 / 詳細解析 %2$,d件</string>
     <string name="phase_loading_cache">キャッシュ読込中</string>
     <string name="phase_discovering">選択フォルダ内を確認中</string>
     <string name="phase_analyzing">EXIF・Motion Photo解析中</string>

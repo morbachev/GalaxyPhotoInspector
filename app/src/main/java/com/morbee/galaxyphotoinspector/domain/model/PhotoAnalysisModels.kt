@@ -392,6 +392,8 @@ data class AnalysisProgress(
     val total: Int? = null,
     val discoveredPhotos: Int = 0,
     val skipped: Int = 0,
+    val reusedPhotos: Int = 0,
+    val deepAnalyzedPhotos: Int = 0,
 )
 
 data class DeviceIdentity(

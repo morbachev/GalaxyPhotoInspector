@@ -2685,6 +2685,16 @@ private fun AnalysisProgressBanner(uiState: GalleryUiState, onCancel: () -> Unit
                             },
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        if (progress.phase == AnalysisPhase.ANALYZING_CONTENT) {
+                            Text(
+                                stringResource(
+                                    R.string.incremental_analysis_progress,
+                                    progress.reusedPhotos,
+                                    progress.deepAnalyzedPhotos,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }

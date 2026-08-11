@@ -19,6 +19,9 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -30,7 +33,10 @@ class FolderAnalysisEngine(
     private val duplicateCandidateAnalyzer: DuplicateAnalyzer = DuplicateCandidateAnalyzer(),
     private val cpuDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clock: () -> Long = System::currentTimeMillis,
+    analysisWorkerCount: Int = DEFAULT_ANALYSIS_WORKERS,
 ) {
+    private val analysisWorkerCount = analysisWorkerCount.coerceIn(1, MAX_ANALYSIS_WORKERS)
+
     suspend fun loadCached(
         tree: TreeReference,
         onProgress: (AnalysisProgress) -> Unit,
@@ -64,60 +70,58 @@ class FolderAnalysisEngine(
                 )
             )
         }
+        val cachedByDocumentId = loadReusableCache(tree)
+            ?.photos
+            ?.associateBy(PhotoMetadata::documentId)
+            .orEmpty()
         val analyzedPhotos = ArrayList<PhotoMetadata>(discovered.photos.size)
         var securityFailures = 0
         var ioFailures = 0
         var malformedMetadataFiles = 0
+        var reusedPhotos = 0
+        var deepAnalyzedPhotos = 0
 
-        discovered.photos.forEachIndexed { index, photo ->
+        discovered.photos.indices.chunked(analysisWorkerCount).forEach { indices ->
             currentCoroutineContext().ensureActive()
-            var failureAlreadyCounted = false
-            val analyzed = try {
-                photoContentAnalyzer.analyze(photo, currentDevice)
-            } catch (exception: CancellationException) {
-                throw exception
-            } catch (_: SecurityException) {
-                securityFailures++
-                failureAlreadyCounted = true
-                photo.copy(
-                    motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
-                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
-                    analysisIssue = FileAnalysisIssue.SECURITY,
-                )
-            } catch (_: IOException) {
-                ioFailures++
-                failureAlreadyCounted = true
-                photo.copy(
-                    motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
-                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
-                    analysisIssue = FileAnalysisIssue.IO,
-                )
-            } catch (_: RuntimeException) {
-                malformedMetadataFiles++
-                failureAlreadyCounted = true
-                photo.copy(
-                    motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
-                    motionPhotoReason = MotionPhotoReason.READ_ERROR,
-                    analysisIssue = FileAnalysisIssue.MALFORMED_METADATA,
-                )
+            val outcomes = coroutineScope {
+                indices.map { index ->
+                    async {
+                        val photo = discovered.photos[index]
+                        val cached = cachedByDocumentId[photo.documentId]
+                            ?.takeIf { it.isReusableFor(photo) }
+                        if (cached != null) {
+                            PhotoAnalysisOutcome(cached, reused = true)
+                        } else {
+                            analyzePhoto(photo, currentDevice)
+                        }
+                    }
+                }.awaitAll()
             }
-            analyzedPhotos.add(analyzed)
-            if (!failureAlreadyCounted) when (analyzed.analysisIssue) {
-                FileAnalysisIssue.SECURITY -> securityFailures++
-                FileAnalysisIssue.IO -> ioFailures++
-                FileAnalysisIssue.MALFORMED_METADATA,
-                FileAnalysisIssue.UNSUPPORTED -> malformedMetadataFiles++
-                null -> Unit
+            outcomes.forEach { outcome ->
+                analyzedPhotos += outcome.photo
+                if (outcome.reused) reusedPhotos++ else deepAnalyzedPhotos++
+                when (outcome.photo.analysisIssue) {
+                    FileAnalysisIssue.SECURITY -> securityFailures++
+                    FileAnalysisIssue.IO -> ioFailures++
+                    FileAnalysisIssue.MALFORMED_METADATA,
+                    FileAnalysisIssue.UNSUPPORTED -> malformedMetadataFiles++
+                    null -> Unit
+                }
             }
-            if ((index + 1) % PROGRESS_INTERVAL == 0 || index == discovered.photos.lastIndex) {
+            val completed = analyzedPhotos.size
+            if (completed % PROGRESS_INTERVAL < analysisWorkerCount ||
+                completed == discovered.photos.size
+            ) {
                 onProgress(
                     AnalysisProgress(
                         phase = AnalysisPhase.ANALYZING_CONTENT,
-                        completed = index + 1,
+                        completed = completed,
                         total = discovered.photos.size,
                         discoveredPhotos = discovered.photos.size,
                         skipped = discovered.skipped.total + securityFailures + ioFailures +
                             malformedMetadataFiles,
+                        reusedPhotos = reusedPhotos,
+                        deepAnalyzedPhotos = deepAnalyzedPhotos,
                     )
                 )
             }
@@ -155,6 +159,32 @@ class FolderAnalysisEngine(
         )
         analysisCache.replace(tree, inspection)
         return snapshot
+    }
+
+    private suspend fun loadReusableCache(tree: TreeReference): FolderInspection? = try {
+        analysisCache.load(tree)
+    } catch (exception: CancellationException) {
+        throw exception
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun analyzePhoto(
+        photo: PhotoMetadata,
+        currentDevice: DeviceIdentity,
+    ): PhotoAnalysisOutcome {
+        val analyzed = try {
+            photoContentAnalyzer.analyze(photo, currentDevice)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: SecurityException) {
+            photo.failedWith(FileAnalysisIssue.SECURITY)
+        } catch (_: IOException) {
+            photo.failedWith(FileAnalysisIssue.IO)
+        } catch (_: RuntimeException) {
+            photo.failedWith(FileAnalysisIssue.MALFORMED_METADATA)
+        }
+        return PhotoAnalysisOutcome(analyzed, reused = false)
     }
 
     suspend fun clearCache() {
@@ -217,5 +247,31 @@ class FolderAnalysisEngine(
         const val PROGRESS_INTERVAL = 25
         const val SUMMARY_CANCELLATION_INTERVAL = 256
         const val DEFAULT_COMPRESSION_THRESHOLD_BYTES = 10L * 1024L * 1024L
+        const val DEFAULT_ANALYSIS_WORKERS = 3
+        const val MAX_ANALYSIS_WORKERS = 4
     }
 }
+
+private data class PhotoAnalysisOutcome(
+    val photo: PhotoMetadata,
+    val reused: Boolean,
+)
+
+private fun PhotoMetadata.isReusableFor(current: PhotoMetadata): Boolean =
+    analysisIssue == null &&
+        motionPhotoReason != MotionPhotoReason.NOT_ANALYZED &&
+        current.sizeBytes != null &&
+        current.lastModifiedMillis != null &&
+        documentId == current.documentId &&
+        documentUri == current.documentUri &&
+        displayName == current.displayName &&
+        relativePath == current.relativePath &&
+        mimeType == current.mimeType &&
+        sizeBytes == current.sizeBytes &&
+        lastModifiedMillis == current.lastModifiedMillis
+
+private fun PhotoMetadata.failedWith(issue: FileAnalysisIssue): PhotoMetadata = copy(
+    motionPhotoStatus = MotionPhotoStatus.UNKNOWN,
+    motionPhotoReason = MotionPhotoReason.READ_ERROR,
+    analysisIssue = issue,
+)
