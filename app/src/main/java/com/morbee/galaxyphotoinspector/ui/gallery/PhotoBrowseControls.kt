@@ -104,7 +104,7 @@ private fun PhotoSort.displayName(): String = when (this) {
 private fun BrowseMotionFilter.displayName(): String = when (this) {
     BrowseMotionFilter.ALL -> stringResource(R.string.filter_all)
     BrowseMotionFilter.MOTION -> stringResource(R.string.motion_status_motion)
-    BrowseMotionFilter.UNKNOWN -> stringResource(R.string.unknown)
+    BrowseMotionFilter.UNKNOWN -> stringResource(R.string.motion_status_unknown)
     BrowseMotionFilter.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
 }
 

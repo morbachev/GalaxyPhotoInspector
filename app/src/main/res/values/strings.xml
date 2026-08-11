@@ -71,6 +71,7 @@
     <string name="motion_status">Motion判定</string>
     <string name="motion_status_motion">MOTION</string>
     <string name="motion_status_not_motion">通常写真（NOT_MOTION）</string>
+    <string name="motion_status_unknown">判定不能</string>
     <string name="compression_candidate_title">大容量写真の圧縮候補</string>
     <string name="compression_candidate_warning">端末情報は欠落・編集される場合があるため、圧縮候補とだけ表示します。</string>
     <string name="compression_candidate_explanation">現在端末以外またはEXIF端末情報なしの大容量画像です。ファイルサイズ降順で表示します。</string>
@@ -122,7 +123,7 @@
     <string name="item_count">%,d件</string>
     <string name="group_count">%,dグループ</string>
     <string name="candidate_capacity">候補の総容量: %1$s</string>
-    <string name="motion_unknown_count">UNKNOWN: %,d件</string>
+    <string name="motion_unknown_count">判定不能: %,d件</string>
     <string name="motion_not_motion_count">通常写真（NOT_MOTION）: %,d件</string>
     <string name="motion_estimated_video_capacity">推定動画容量: %1$s</string>
     <string name="duplicate_overview_title">重複候補</string>

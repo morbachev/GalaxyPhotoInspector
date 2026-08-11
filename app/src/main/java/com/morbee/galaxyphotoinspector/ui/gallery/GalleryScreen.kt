@@ -1513,7 +1513,7 @@ private fun MotionPhotoScreen(
                         modifier = Modifier.weight(1f),
                     )
                     MotionCountTile(
-                        label = stringResource(R.string.unknown),
+                        label = stringResource(R.string.motion_status_unknown),
                         count = snapshot.motionSummary.unknownCount,
                         color = MaterialTheme.colorScheme.tertiaryContainer,
                         modifier = Modifier.weight(1f),
@@ -3077,7 +3077,7 @@ private fun DuplicateCategory.shortDisplayName(): String = when (this) {
 private fun MotionPhotoStatus.displayName(): String = when (this) {
     MotionPhotoStatus.MOTION -> stringResource(R.string.motion_status_motion)
     MotionPhotoStatus.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
-    MotionPhotoStatus.UNKNOWN -> stringResource(R.string.unknown)
+    MotionPhotoStatus.UNKNOWN -> stringResource(R.string.motion_status_unknown)
 }
 
 @Composable

@@ -31,7 +31,8 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 実行端末の `Build.MANUFACTURER` / `Build.MODEL` とEXIFを正規化比較し、「現在端末」「現在端末以外」「UNKNOWN」に分類する。
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
 - Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、さらにbounded ISOBMFF parserで `moov/trak/mdia/hdlr(vide)` を確認して `MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。
-- Motion Photo、UNKNOWN、NOT_MOTIONの各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
+- Motion Photo、通常写真、判定不能の各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
+- 概要・一覧・FilterChip・Viewerの通常表示では3値を「Motion Photo」「通常写真」「判定不能」と表し、技術診断ではenum値とreasonも確認できる。
 - Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy detector」に分離し、内部結果を `POSITIVE / NEGATIVE / INDETERMINATE / NOT_APPLICABLE` として統合する。Samsung側は端末名を根拠にせず、JPEG、SEFT/SEFH、唯一の`0x0A30`、payload境界、`ftyp`/`moov`/`mdat`、少なくとも1本の`vide` trackをすべて確認した場合だけproduction判定を`MOTION`へ昇格する。
 - 正常なJPEGでMotion XMPなし、SEFTなし、EOI後の付加データなしまで確認できた場合は `NOT_MOTION` とする。XMPやSEFTが単に存在しないだけでは `UNKNOWN` にしない。破損・切断・parse error・scan未完了・未対応の曖昧構造・detector矛盾・read failureだけを `UNKNOWN` とする。
 - JPEG末尾8 byteの `size + SEFT` footerから逆算した範囲だけをSamsung SEF候補として読み、`SEFH + version + entry count + 12 byte directory entries` と各data recordをlittle-endianで整合確認する。単なるmagic検索ではSEFT entryを確定しない。

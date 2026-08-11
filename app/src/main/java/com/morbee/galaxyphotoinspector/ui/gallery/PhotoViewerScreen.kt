@@ -545,7 +545,7 @@ private fun formatViewerResolution(photo: PhotoMetadata): String =
 private fun MotionPhotoStatus.viewerDisplayName(): String = when (this) {
     MotionPhotoStatus.MOTION -> stringResource(R.string.motion_status_motion)
     MotionPhotoStatus.NOT_MOTION -> stringResource(R.string.motion_status_not_motion)
-    MotionPhotoStatus.UNKNOWN -> stringResource(R.string.unknown)
+    MotionPhotoStatus.UNKNOWN -> stringResource(R.string.motion_status_unknown)
 }
 
 @Composable
