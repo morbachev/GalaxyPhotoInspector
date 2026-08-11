@@ -178,6 +178,17 @@ class MotionPhotoDiagnosticScannerTest {
     }
 
     @Test
+    fun printablePhotoEditorNameNeverProducesSlidingBoxLikeNoise() {
+        val appended = byteArrayOf(0, 0, 0xa1.toByte(), 0x0b, 0x18, 0, 0, 0) +
+            "PhotoEditor_Re_Edit_Data".encodeToByteArray()
+
+        val signatures = inspectStructure(jpeg() + appended).evidence.postEoi?.signatures.orEmpty()
+
+        assertFalse(signatures.any { it.startsWith("BOX_LIKE_") })
+        assertFalse(signatures.any { it.contains("Phot") || it.contains("hoto") })
+    }
+
+    @Test
     fun postEoiKnownMagicIsReportedWithBoundedRelativeOffsets() {
         val appended = ByteArray(64).also { bytes ->
             byteArrayOf(0xff.toByte(), 0xd8.toByte()).copyInto(bytes, 8)

@@ -1588,6 +1588,127 @@ private fun MotionPhotoDiagnosticReport(
                     stringResource(R.string.samsung_observations),
                     samsung.observations,
                 )
+                val sef = samsung.sefTrailer
+                HorizontalDivider()
+                DiagnosticLine(
+                    stringResource(R.string.samsung_sef_trailer_state),
+                    sef.state.name,
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_seft_present),
+                    yesNo(sef.seftPresent),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_sefh_present),
+                    yesNo(sef.sefhPresent),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_footer_offset),
+                    sef.footerOffset?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_directory_offset),
+                    sef.directoryOffset?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_directory_version),
+                    sef.directoryVersion?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_entry_count),
+                    sef.entryCount?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticCollection(
+                    stringResource(R.string.samsung_entries),
+                    sef.entries.map { entry ->
+                        "0x%04X %s / offset=%d / length=%d".format(
+                            entry.tagId,
+                            entry.recognizedName ?: "UNKNOWN",
+                            entry.payloadOffset,
+                            entry.payloadLength,
+                        )
+                    },
+                )
+                Text(
+                    stringResource(R.string.samsung_photo_editor_entry),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                DiagnosticLine(stringResource(R.string.present), yesNo(sef.photoEditor.present))
+                DiagnosticLine(
+                    stringResource(R.string.samsung_payload_offset),
+                    sef.photoEditor.payloadOffset?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_payload_length),
+                    sef.photoEditor.payloadLength?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_structured_payload),
+                    sef.photoEditor.structuredPayload?.let { value -> yesNo(value) }
+                        ?: stringResource(R.string.unknown),
+                )
+                DiagnosticCollection(
+                    stringResource(R.string.samsung_motion_related_keys),
+                    sef.photoEditor.motionRelatedKeys,
+                )
+                Text(
+                    stringResource(R.string.samsung_motion_data_entry),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                DiagnosticLine(stringResource(R.string.present), yesNo(sef.motionData.present))
+                DiagnosticLine(
+                    stringResource(R.string.samsung_payload_offset),
+                    sef.motionData.payloadOffset?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_payload_length),
+                    sef.motionData.payloadLength?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_safe_prefix),
+                    sef.motionData.prefix ?: stringResource(R.string.none),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_motion_data_format),
+                    sef.motionData.format.name,
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_video_offset),
+                    sef.motionData.video.offset?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_video_length),
+                    sef.motionData.video.length?.toString() ?: stringResource(R.string.unknown),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_video_bounds),
+                    yesNo(sef.motionData.video.boundsValid),
+                )
+                DiagnosticLine(
+                    stringResource(R.string.samsung_video_structure),
+                    buildString {
+                        append(sef.motionData.video.signature ?: "UNKNOWN")
+                        append(" / ftyp=").append(sef.motionData.video.ftypPresent)
+                        append(" / moov=").append(sef.motionData.video.moovPresent)
+                        append(" / mdat=").append(sef.motionData.video.mdatPresent)
+                    },
+                )
+                Text(
+                    stringResource(R.string.samsung_motion_version_entry),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                DiagnosticLine(stringResource(R.string.present), yesNo(sef.motionVersion.present))
+                DiagnosticLine(
+                    stringResource(R.string.samsung_version_summary),
+                    sef.motionVersion.safeSummary ?: stringResource(R.string.none),
+                )
+                DiagnosticCollection(
+                    stringResource(R.string.samsung_parser_issues),
+                    sef.issues,
+                )
             }
         }
         if (report.notes.isNotEmpty()) {
@@ -2508,6 +2629,8 @@ private fun PhotoCopyCategory.displayName(): String = when (this) {
 
 @Composable
 private fun CopyIssueKind.displayName(): String = when (this) {
+    CopyIssueKind.SOURCE_DESTINATION_RELATION_UNSAFE ->
+        stringResource(R.string.copy_issue_tree_relation)
     CopyIssueKind.SOURCE_CHANGED -> stringResource(R.string.copy_issue_source_changed)
     CopyIssueKind.SOURCE_READ_FAILED -> stringResource(R.string.copy_issue_source_read)
     CopyIssueKind.DESTINATION_LIST_FAILED -> stringResource(R.string.copy_issue_destination_list)

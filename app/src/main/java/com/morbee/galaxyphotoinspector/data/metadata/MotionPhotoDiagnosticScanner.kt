@@ -318,12 +318,23 @@ internal object MotionPhotoDiagnosticScanner {
             val combinedStart = offset - overlap.size
             for (index in combined.indices) {
                 if (index % INNER_LOOP_CHECKPOINT_BYTES == 0) checkpoint()
-                val signature = signatureAt(combined, index) ?: continue
                 val relativeOffset = combinedStart + index
-                if (relativeOffset >= 0L) {
+                val signature = signatureAt(combined, index)
+                if (signature != null && relativeOffset >= 0L) {
                     signatures += "$signature@$relativeOffset"
                     candidates++
                     if (candidates >= MAX_POST_EOI_SIGNATURE_CANDIDATES) break
+                }
+                if (index >= 4 && combined.matchesAt(index, FTYP_TYPE)) {
+                    val relativeBoxOffset = relativeOffset - 4L
+                    val absoluteBoxOffset = startOffset + relativeBoxOffset
+                    if (relativeBoxOffset >= 0L &&
+                        hasPlausibleFtyp(reader, absoluteBoxOffset, startOffset + lengthBytes)
+                    ) {
+                        signatures += "ISOBMFF_FTYP@$relativeBoxOffset"
+                        candidates++
+                        if (candidates >= MAX_POST_EOI_SIGNATURE_CANDIDATES) break
+                    }
                 }
             }
             overlap = combined.takeLast(POST_EOI_OVERLAP_BYTES).toByteArray()
@@ -345,12 +356,28 @@ internal object MotionPhotoDiagnosticScanner {
         offset: Long,
         fileSize: Long,
     ): Boolean {
-        val bytes = reader.readAt(offset, MIN_FTYP_PROBE_BYTES) ?: return false
+        val bytes = reader.readAt(offset, FTYP_HEADER_PROBE_BYTES) ?: return false
         if (bytes.size < MIN_FTYP_PROBE_BYTES) return false
-        val boxSize = bytes.readUInt32(0)
-        if (boxSize < MIN_FTYP_PROBE_BYTES || boxSize > fileSize - offset) return false
         if (!bytes.copyOfRange(4, 8).contentEquals("ftyp".encodeToByteArray())) return false
-        return (8 until 12).all { index -> bytes[index].toInt() and 0xff in PRINTABLE_ASCII }
+        val size32 = bytes.readUInt32(0)
+        val minimum: Long
+        val boxSize = when (size32) {
+            1L -> {
+                if (bytes.size < FTYP_HEADER_PROBE_BYTES) return false
+                minimum = MIN_FTYP_LARGE_BOX_BYTES.toLong()
+                bytes.readUInt64(8)
+            }
+            0L -> return false
+            else -> {
+                minimum = MIN_FTYP_PROBE_BYTES.toLong()
+                size32
+            }
+        }
+        if (boxSize < minimum || boxSize > fileSize - offset) return false
+        val brandOffset = if (size32 == 1L) 16 else 8
+        return (brandOffset until brandOffset + 4).all { index ->
+            bytes[index].toInt() and 0xff in PRINTABLE_ASCII
+        }
     }
 }
 
@@ -494,16 +521,6 @@ private fun signatureAt(bytes: ByteArray, index: Int): String? = when {
     bytes.matchesAt(index, byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04)) ->
         "ZIP_LOCAL_HEADER"
     bytes.matchesAt(index, byteArrayOf(0x00, 0x00, 0x00, 0x01)) -> "MPEG_START_CODE"
-    index + 12 <= bytes.size &&
-        bytes[index + 4] == 'f'.code.toByte() &&
-        bytes[index + 5] == 't'.code.toByte() &&
-        bytes[index + 6] == 'y'.code.toByte() &&
-        bytes[index + 7] == 'p'.code.toByte() &&
-        bytes.readUInt32(index) >= MIN_FTYP_PROBE_BYTES -> "ISOBMFF_FTYP_LIKE"
-    index + 8 <= bytes.size &&
-        (index until index + 4).all { bytes[it].toInt() and 0xff in 0..0x7f } &&
-        (index + 4 until index + 8).all { bytes[it].toInt() and 0xff in PRINTABLE_ASCII } ->
-        "BOX_LIKE_${String(bytes, index + 4, 4, Charsets.US_ASCII)}"
     else -> null
 }
 
@@ -531,6 +548,13 @@ private fun ByteArray.readUInt32(offset: Int): Long {
         ((this[offset + 1].toLong() and 0xffL) shl 16) or
         ((this[offset + 2].toLong() and 0xffL) shl 8) or
         (this[offset + 3].toLong() and 0xffL)
+}
+
+private fun ByteArray.readUInt64(offset: Int): Long {
+    if (offset < 0 || size - offset < 8 || (this[offset].toInt() and 0x80) != 0) return -1L
+    var result = 0L
+    repeat(8) { index -> result = (result shl 8) or (this[offset + index].toLong() and 0xffL) }
+    return result
 }
 
 private fun ByteArray.toHexSummary(): String? = takeIf(ByteArray::isNotEmpty)?.joinToString(" ") {
@@ -592,6 +616,8 @@ private const val INNER_LOOP_CHECKPOINT_BYTES = 4_096
 private const val MAX_FTYP_CANDIDATES = 256
 private const val FTYP_SCAN_OVERLAP_BYTES = 16
 private const val MIN_FTYP_PROBE_BYTES = 16
+private const val FTYP_HEADER_PROBE_BYTES = 20
+private const val MIN_FTYP_LARGE_BOX_BYTES = 24
 private const val MAX_POST_EOI_PREFIX_BYTES = 64
 private const val POST_EOI_SCAN_CHUNK_BYTES = 64 * 1024
 private const val POST_EOI_OVERLAP_BYTES = 16
@@ -599,3 +625,4 @@ private const val MAX_POST_EOI_SIGNATURE_CANDIDATES = 32
 private const val MAX_CLASSIFICATIONS_PER_SEGMENT = 12
 private val PRINTABLE_ASCII = 0x20..0x7e
 private val DIAGNOSTIC_TEXT_TOKENS = listOf("SAMSUNG", "MOTION", "MICROVIDEO", "VIDEO")
+private val FTYP_TYPE = "ftyp".encodeToByteArray()

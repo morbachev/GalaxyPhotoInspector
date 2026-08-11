@@ -11,6 +11,11 @@ import com.morbee.galaxyphotoinspector.domain.model.RelatedFileEvidence
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileInvestigation
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileRelation
 import com.morbee.galaxyphotoinspector.domain.model.SamsungInvestigationReason
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataFormat
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerState
+import com.morbee.galaxyphotoinspector.domain.model.SamsungVideoEvidence
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -33,7 +38,7 @@ class SamsungMotionPhotoInvestigatorTest {
         val result = investigate(
             jpeg = jpeg(
                 bytesAfterEoi = 512L,
-                postEoi = PostEoiEvidence(512L, 512L, signatures = listOf("BOX_LIKE_test@0")),
+                postEoi = PostEoiEvidence(512L, 512L, signatures = listOf("JPEG_SOI@0")),
             )
         )
 
@@ -91,6 +96,39 @@ class SamsungMotionPhotoInvestigatorTest {
         assertUnknown(result.result, result.reason)
     }
 
+    @Test
+    fun confirmedSefAndVideoStructureStillNeverPromoteProductionStatus() {
+        val sef = SamsungSefTrailerEvidence(
+            state = SamsungSefTrailerState.STRUCTURE_CONFIRMED,
+            seftPresent = true,
+            sefhPresent = true,
+            motionData = SamsungMotionDataEvidence(
+                present = true,
+                format = SamsungMotionDataFormat.MPV2_REFERENCE,
+                video = SamsungVideoEvidence(
+                    offset = 102L,
+                    length = 512L,
+                    boundsValid = true,
+                    ftypPresent = true,
+                    moovPresent = true,
+                    mdatPresent = true,
+                ),
+            ),
+        )
+
+        val result = SamsungMotionPhotoInvestigator.investigate(
+            mimeType = "image/jpeg",
+            jpeg = jpeg(),
+            provider = ProviderMetadataEvidence(),
+            relatedFiles = RelatedFileInvestigation(),
+            exifMake = null,
+            exifModel = null,
+            sefTrailer = sef,
+        )
+
+        assertEquals(MotionPhotoStatus.UNKNOWN, result.result)
+    }
+
     private fun investigate(
         jpeg: JpegStructureEvidence = jpeg(),
         provider: ProviderMetadataEvidence = ProviderMetadataEvidence(),
@@ -109,7 +147,7 @@ class SamsungMotionPhotoInvestigatorTest {
         reason: SamsungInvestigationReason,
     ) {
         assertEquals(MotionPhotoStatus.UNKNOWN, status)
-        assertEquals(SamsungInvestigationReason.SAMSUNG_FORMAT_NOT_YET_IDENTIFIED, reason)
+        assertEquals(SamsungInvestigationReason.SEF_TRAILER_NOT_PRESENT, reason)
     }
 }
 

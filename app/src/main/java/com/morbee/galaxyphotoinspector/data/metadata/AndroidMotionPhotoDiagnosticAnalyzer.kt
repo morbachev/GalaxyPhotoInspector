@@ -136,6 +136,12 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     cancellationSignal = cancellationSignal,
                     checkpoint = checkpoint,
                 )
+                val sefTrailer = SamsungSefTrailerParser.parse(
+                    reader = reader,
+                    fileSize = actualSize,
+                    jpegEoiOffset = jpegScan.evidence.eoiOffset,
+                    checkpoint = checkpoint,
+                )
                 val samsungInvestigation = SamsungMotionPhotoInvestigator.investigate(
                     mimeType = actualMimeType,
                     jpeg = jpegScan.evidence,
@@ -143,6 +149,7 @@ class AndroidMotionPhotoDiagnosticAnalyzer(
                     relatedFiles = relatedFiles,
                     exifMake = exifMake,
                     exifModel = exifModel,
+                    sefTrailer = sefTrailer,
                 )
                 checkpoint()
 

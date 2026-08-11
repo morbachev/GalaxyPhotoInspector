@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
             folderSelectionStore = selectionStore,
             copyDestinationStore = SafCopyDestinationStore(applicationContext),
             photoCopyExecutor = photoCopyCoordinator,
+            copyTreeRelationValidator = photoCopyCoordinator,
             currentDevice = DeviceIdentity(
                 manufacturer = Build.MANUFACTURER,
                 model = Build.MODEL,

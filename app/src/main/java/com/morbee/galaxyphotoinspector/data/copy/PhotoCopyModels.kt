@@ -29,6 +29,22 @@ interface CopyDestinationStore {
     fun clear()
 }
 
+enum class CopyTreeRelation {
+    DISJOINT,
+    SAME,
+    SOURCE_CONTAINS_DESTINATION,
+    DESTINATION_CONTAINS_SOURCE,
+    UNKNOWN,
+}
+
+fun interface CopyTreeRelationValidator {
+    suspend fun validate(
+        sourceTreeUri: String,
+        sourceTreeDocumentId: String,
+        destination: CopyDestinationAccess,
+    ): CopyTreeRelation
+}
+
 data class CopyPhotoSnapshot(
     val documentId: String,
     val documentUri: String,
@@ -84,6 +100,7 @@ data class DestinationVerification(
 )
 
 enum class CopyIssueKind {
+    SOURCE_DESTINATION_RELATION_UNSAFE,
     SOURCE_CHANGED,
     SOURCE_READ_FAILED,
     DESTINATION_LIST_FAILED,

@@ -8,6 +8,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal interface PhotoCopyGateway {
+    suspend fun validateTreeRelationship(plan: PhotoCopyPlan): CopyTreeRelation
+
     suspend fun listDestination(access: CopyDestinationAccess): List<DestinationEntry>?
 
     suspend fun readCurrentSource(plan: PhotoCopyPlan, photo: CopyPhotoSnapshot): CurrentCopySource?
@@ -52,14 +54,23 @@ internal class PhotoCopyPipeline(
     ): PhotoCopyResult {
         require(plan.token > 0L)
         require(plan.photos.isNotEmpty())
-        require(areDocumentTreesDisjoint(
-            plan.sourceTreeDocumentId,
-            plan.destination.documentId,
-        )) { "Source and destination trees must be disjoint." }
-
         val results = ResultAccumulator(plan)
         onProgress(results.progress())
         try {
+            val relation = try {
+                gateway.validateTreeRelationship(plan)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                CopyTreeRelation.UNKNOWN
+            }
+            if (relation != CopyTreeRelation.DISJOINT) {
+                return results.failEveryItem(
+                    CopyIssueKind.SOURCE_DESTINATION_RELATION_UNSAFE,
+                    onProgress,
+                )
+            }
+            currentCoroutineContext().ensureActive()
             val existing = try {
                 gateway.listDestination(plan.destination)
             } catch (exception: CancellationException) {
@@ -189,12 +200,6 @@ internal class PhotoCopyPipeline(
     }
 }
 
-internal fun areDocumentTreesDisjoint(sourceDocumentId: String, destinationDocumentId: String): Boolean {
-    val source = sourceDocumentId.normalizedDocumentId() ?: return false
-    val destination = destinationDocumentId.normalizedDocumentId() ?: return false
-    return !source.containsDocument(destination) && !destination.containsDocument(source)
-}
-
 internal fun collisionSafeName(
     originalName: String,
     knownNames: Set<String>,
@@ -294,11 +299,6 @@ private fun String.isSafeDisplayName(): Boolean =
     isNotBlank() && length <= MAX_DISPLAY_NAME_CHARS && '/' !in this && '\u0000' !in this
 
 private fun String.normalizedName(): String = lowercase(Locale.ROOT)
-
-private fun String.normalizedDocumentId(): String? = trim().trimEnd('/').takeIf(String::isNotBlank)
-
-private fun String.containsDocument(other: String): Boolean =
-    this == other || if (endsWith(':')) other.startsWith(this) else other.startsWith("$this/")
 
 private const val MAX_COLLISION_SUFFIX = 10_000
 private const val MAX_DISPLAY_NAME_CHARS = 255

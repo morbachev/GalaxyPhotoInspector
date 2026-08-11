@@ -6,6 +6,8 @@ import com.morbee.galaxyphotoinspector.domain.analysis.PhotoContentAnalyzer
 import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
 import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationStore
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyExecutor
+import com.morbee.galaxyphotoinspector.data.copy.CopyTreeRelation
+import com.morbee.galaxyphotoinspector.data.copy.CopyTreeRelationValidator
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.CurrentPhotoIdentity
@@ -407,6 +409,9 @@ class GalleryViewModelTest {
             cache = InMemoryAnalysisCache(),
             store = FakeFolderSelectionStore(ACCESS),
             destinationStore = destinationStore,
+            copyTreeValidator = CopyTreeRelationValidator { _, _, _ ->
+                CopyTreeRelation.SOURCE_CONTAINS_DESTINATION
+            },
         )
         viewModel.initialize()
         advanceUntilIdle()
@@ -418,6 +423,7 @@ class GalleryViewModelTest {
                 "Work",
             )
         )
+        advanceUntilIdle()
 
         assertNull(destinationStore.access)
         assertEquals(CopyError.DESTINATION_OVERLAPS_SOURCE, viewModel.uiState.value.copyError)
@@ -505,6 +511,9 @@ class GalleryViewModelTest {
         copyExecutor: PhotoCopyExecutor = PhotoCopyExecutor { plan, _ ->
             successfulCopyResult(plan)
         },
+        copyTreeValidator: CopyTreeRelationValidator = CopyTreeRelationValidator { _, _, _ ->
+            CopyTreeRelation.DISJOINT
+        },
     ): GalleryViewModel = GalleryViewModel(
         analysisEngine = FolderAnalysisEngine(
             photoTreeRepository = repository,
@@ -516,6 +525,7 @@ class GalleryViewModelTest {
         folderSelectionStore = store,
         copyDestinationStore = destinationStore,
         photoCopyExecutor = copyExecutor,
+        copyTreeRelationValidator = copyTreeValidator,
         currentDevice = DeviceIdentity("samsung", "SM-S938B"),
     )
 

@@ -7,7 +7,10 @@ import com.morbee.galaxyphotoinspector.domain.model.ProviderMetadataEvidence
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileInvestigation
 import com.morbee.galaxyphotoinspector.domain.model.SamsungEvidenceLevel
 import com.morbee.galaxyphotoinspector.domain.model.SamsungInvestigationReason
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataFormat
 import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionInvestigation
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerState
 
 /**
  * Samsung/Galaxy investigation is deliberately separate from the standard Format 1 detector.
@@ -21,6 +24,7 @@ internal object SamsungMotionPhotoInvestigator {
         relatedFiles: RelatedFileInvestigation,
         exifMake: String?,
         exifModel: String?,
+        sefTrailer: SamsungSefTrailerEvidence = SamsungSefTrailerEvidence(),
     ): SamsungMotionInvestigation {
         if (!mimeType.equals("image/jpeg", ignoreCase = true)) {
             return SamsungMotionInvestigation(
@@ -56,7 +60,7 @@ internal object SamsungMotionPhotoInvestigator {
             observations += "POST_EOI_DATA_PRESENT"
         }
         jpeg.postEoi?.signatures?.takeIf(List<String>::isNotEmpty)?.let {
-            observations += "POST_EOI_KNOWN_OR_BOX_LIKE_SIGNATURE"
+            observations += "POST_EOI_KNOWN_SIGNATURE"
         }
         provider.mediaStoreColumns.firstOrNull { it.columnName == "oem_metadata" }?.let { column ->
             when (column.state) {
@@ -74,19 +78,48 @@ internal object SamsungMotionPhotoInvestigator {
             observations += "SAMSUNG_EXIF_TEXT_PRESENT"
         }
 
+        if (sefTrailer.seftPresent) observations += "SEFT_FOOTER_PRESENT"
+        if (sefTrailer.sefhPresent) observations += "SEFH_DIRECTORY_PRESENT"
+        if (sefTrailer.photoEditor.present) observations += "PHOTO_EDITOR_ENTRY_PRESENT"
+        if (sefTrailer.motionData.present) observations += "MOTION_DATA_ENTRY_PRESENT"
+        if (sefTrailer.motionVersion.present) observations += "MOTION_VERSION_ENTRY_PRESENT"
+
+        val video = sefTrailer.motionData.video
         val level = when {
-            observations.any { observation ->
-                observation.startsWith("SAMSUNG_") ||
-                    observation.startsWith("MEDIASTORE_OEM_METADATA_PRESENT")
-            } -> SamsungEvidenceLevel.UNCONFIRMED
+            video.boundsValid && video.ftypPresent && video.moovPresent && video.mdatPresent ->
+                SamsungEvidenceLevel.VIDEO_STRUCTURE_CONFIRMED
+            video.boundsValid && sefTrailer.motionData.present ->
+                SamsungEvidenceLevel.VIDEO_REFERENCE_CONFIRMED
+            sefTrailer.motionData.present || sefTrailer.motionVersion.present ->
+                SamsungEvidenceLevel.MOTION_METADATA_CONFIRMED
+            sefTrailer.state == SamsungSefTrailerState.STRUCTURE_CONFIRMED ->
+                SamsungEvidenceLevel.STRUCTURE_CONFIRMED
             observations.isNotEmpty() -> SamsungEvidenceLevel.OBSERVED
             else -> SamsungEvidenceLevel.NONE
         }
+        val reason = when {
+            sefTrailer.state == SamsungSefTrailerState.MALFORMED ->
+                SamsungInvestigationReason.SEF_TRAILER_MALFORMED
+            sefTrailer.state == SamsungSefTrailerState.READ_ERROR ->
+                SamsungInvestigationReason.SEF_TRAILER_READ_ERROR
+            sefTrailer.motionData.present &&
+                sefTrailer.motionData.format == SamsungMotionDataFormat.UNKNOWN ->
+                SamsungInvestigationReason.SAMSUNG_MOTION_DATA_UNSUPPORTED
+            sefTrailer.motionData.present && video.boundsValid &&
+                !(video.ftypPresent && video.moovPresent && video.mdatPresent) ->
+                SamsungInvestigationReason.SAMSUNG_VIDEO_STRUCTURE_UNCONFIRMED
+            sefTrailer.state == SamsungSefTrailerState.STRUCTURE_CONFIRMED ->
+                SamsungInvestigationReason.SEF_STRUCTURE_DIAGNOSTIC_ONLY
+            sefTrailer.state == SamsungSefTrailerState.NOT_PRESENT ->
+                SamsungInvestigationReason.SEF_TRAILER_NOT_PRESENT
+            else -> SamsungInvestigationReason.SAMSUNG_FORMAT_NOT_YET_IDENTIFIED
+        }
         return SamsungMotionInvestigation(
             result = MotionPhotoStatus.UNKNOWN,
-            reason = SamsungInvestigationReason.SAMSUNG_FORMAT_NOT_YET_IDENTIFIED,
+            reason = reason,
             evidenceLevel = level,
             observations = observations.take(MAX_SAMSUNG_OBSERVATIONS),
+            sefTrailer = sefTrailer,
         )
     }
 }

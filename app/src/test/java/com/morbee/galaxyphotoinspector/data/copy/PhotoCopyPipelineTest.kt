@@ -28,7 +28,10 @@ class PhotoCopyPipelineTest {
         assertEquals(0, result.failed)
         assertArrayEquals(bytes, gateway.completedBytes.single())
         assertEquals(
-            listOf("list", "read:r", "create", "write:new", "read:r", "verify:r", "complete"),
+            listOf(
+                "tree:provider", "list", "read:r", "create", "write:new", "read:r",
+                "verify:r", "complete",
+            ),
             gateway.operations,
         )
     }
@@ -79,22 +82,33 @@ class PhotoCopyPipelineTest {
     @Test
     fun sameAndNestedTreesAreRejectedBeforeDestinationIo() = runTest {
         val gateway = FakeCopyGateway(mapOf("a" to byteArrayOf(1)))
-        val same = plan(photo("a", 1), destinationId = SOURCE_TREE_ID)
-        val nested = plan(photo("a", 1), destinationId = "$SOURCE_TREE_ID/Work")
-        val ancestor = plan(photo("a", 1), destinationId = "primary:")
-
-        listOf(same, nested, ancestor).forEach { unsafe ->
-            val failure = runCatching { PhotoCopyPipeline(gateway).execute(unsafe) {} }
-            assertTrue(failure.isFailure)
+        listOf(
+            CopyTreeRelation.SAME,
+            CopyTreeRelation.SOURCE_CONTAINS_DESTINATION,
+            CopyTreeRelation.DESTINATION_CONTAINS_SOURCE,
+        ).forEach { relation ->
+            gateway.operations.clear()
+            gateway.treeRelation = relation
+            val result = PhotoCopyPipeline(gateway).execute(plan(photo("a", 1))) {}
+            assertEquals(1, result.failed)
+            assertEquals(
+                CopyIssueKind.SOURCE_DESTINATION_RELATION_UNSAFE,
+                result.issues.single().kind,
+            )
+            assertEquals(listOf("tree:provider"), gateway.operations)
         }
-        assertTrue(gateway.operations.isEmpty())
     }
 
     @Test
-    fun disjointTreePolicyDoesNotUseUnsafeStringPrefixMatching() {
-        assertTrue(areDocumentTreesDisjoint("primary:DCIM", "primary:DCIM2"))
-        assertFalse(areDocumentTreesDisjoint("primary:DCIM", "primary:DCIM/Work"))
-        assertFalse(areDocumentTreesDisjoint("primary:DCIM/Camera", "primary:DCIM"))
+    fun providerFailureFailsClosedBeforeDestinationIo() = runTest {
+        val gateway = FakeCopyGateway(mapOf("a" to byteArrayOf(1))).apply {
+            treeValidationThrows = true
+        }
+
+        val result = PhotoCopyPipeline(gateway).execute(plan(photo("a", 1))) {}
+
+        assertEquals(CopyIssueKind.SOURCE_DESTINATION_RELATION_UNSAFE, result.issues.single().kind)
+        assertEquals(listOf("tree:provider"), gateway.operations)
     }
 
     @Test
@@ -259,9 +273,17 @@ private class FakeCopyGateway(
     var verificationSizeDelta = 0L
     var cleanupSucceeds = true
     var cleanupCalls = 0
+    var treeRelation = CopyTreeRelation.DISJOINT
+    var treeValidationThrows = false
     private val sourceReadCounts = mutableMapOf<String, Int>()
     private val createdBytes = mutableMapOf<String, ByteArray>()
     private val sourceByUri = mutableMapOf<String, String>()
+
+    override suspend fun validateTreeRelationship(plan: PhotoCopyPlan): CopyTreeRelation {
+        operations += "tree:provider"
+        if (treeValidationThrows) error("synthetic provider error")
+        return treeRelation
+    }
 
     override suspend fun listDestination(access: CopyDestinationAccess): List<DestinationEntry>? {
         operations += "list"

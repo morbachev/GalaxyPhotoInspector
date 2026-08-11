@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 class PhotoCopyCoordinator(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : PhotoCopyExecutor {
+) : PhotoCopyExecutor, CopyTreeRelationValidator {
     private val gateway = AndroidPhotoCopyGateway(context.applicationContext)
     private val pipeline = PhotoCopyPipeline(gateway)
 
@@ -32,12 +32,70 @@ class PhotoCopyCoordinator(
     ): PhotoCopyResult = withContext(ioDispatcher) {
         pipeline.execute(plan, onProgress)
     }
+
+    override suspend fun validate(
+        sourceTreeUri: String,
+        sourceTreeDocumentId: String,
+        destination: CopyDestinationAccess,
+    ): CopyTreeRelation = withContext(ioDispatcher) {
+        gateway.validateTreeRelationship(
+            sourceTreeUri = sourceTreeUri,
+            sourceTreeDocumentId = sourceTreeDocumentId,
+            destination = destination,
+        )
+    }
 }
 
 private class AndroidPhotoCopyGateway(context: Context) : PhotoCopyGateway {
     private val applicationContext = context.applicationContext
     private val resolver = applicationContext.contentResolver
     private val activeCreatedUris = HashSet<String>()
+
+    override suspend fun validateTreeRelationship(plan: PhotoCopyPlan): CopyTreeRelation =
+        validateTreeRelationship(
+            sourceTreeUri = plan.sourceTreeUri,
+            sourceTreeDocumentId = plan.sourceTreeDocumentId,
+            destination = plan.destination,
+        )
+
+    suspend fun validateTreeRelationship(
+        sourceTreeUri: String,
+        sourceTreeDocumentId: String,
+        destination: CopyDestinationAccess,
+    ): CopyTreeRelation {
+        currentCoroutineContext().ensureActive()
+        val sourceUri = Uri.parse(sourceTreeUri)
+        val destinationUri = destination.validTreeUri() ?: return CopyTreeRelation.UNKNOWN
+        if (!isSupportedLocalTreeUri(sourceUri)) return CopyTreeRelation.UNKNOWN
+        val exactSourceId = runCatching { DocumentsContract.getTreeDocumentId(sourceUri) }
+            .getOrNull()
+            ?: return CopyTreeRelation.UNKNOWN
+        if (exactSourceId != sourceTreeDocumentId) return CopyTreeRelation.UNKNOWN
+        val sourceAuthority = sourceUri.authority ?: return CopyTreeRelation.UNKNOWN
+        val destinationAuthority = destinationUri.authority ?: return CopyTreeRelation.UNKNOWN
+        val evaluator = CopyTreeRelationEvaluator { parent, child ->
+            currentCoroutineContext().ensureActive()
+            val parentTreeUri = Uri.parse(parent.treeUri)
+            val childTreeUri = Uri.parse(child.treeUri)
+            val parentDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
+                parentTreeUri,
+                parent.documentId,
+            )
+            val childDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
+                childTreeUri,
+                child.documentId,
+            )
+            DocumentsContract.isChildDocument(resolver, parentDocumentUri, childDocumentUri)
+        }
+        return evaluator.evaluate(
+            source = CopyTreeEndpoint(sourceAuthority, sourceUri.toString(), exactSourceId),
+            destination = CopyTreeEndpoint(
+                destinationAuthority,
+                destinationUri.toString(),
+                destination.documentId,
+            ),
+        )
+    }
 
     override suspend fun listDestination(
         access: CopyDestinationAccess,

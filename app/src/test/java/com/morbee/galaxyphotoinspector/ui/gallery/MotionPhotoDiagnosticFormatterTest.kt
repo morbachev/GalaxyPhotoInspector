@@ -15,6 +15,12 @@ import com.morbee.galaxyphotoinspector.domain.model.ProviderMetadataEvidence
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileEvidence
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileInvestigation
 import com.morbee.galaxyphotoinspector.domain.model.RelatedFileRelation
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionDataFormat
+import com.morbee.galaxyphotoinspector.domain.model.SamsungMotionInvestigation
+import com.morbee.galaxyphotoinspector.domain.model.SamsungPhotoEditorEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerEvidence
+import com.morbee.galaxyphotoinspector.domain.model.SamsungSefTrailerState
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -106,6 +112,7 @@ class MotionPhotoDiagnosticFormatterTest {
         assertFalse(text.contains("private-value"))
         assertFalse(text.contains("private-file-name.jpg"))
         assertFalse(text.contains("private-path-value"))
+        assertFalse(text.contains("00 00 00 10"))
         assertFalse(text.contains("private-related.mp4"))
         assertFalse(text.contains("Document URI"))
         assertFalse(text.contains("Display name"))
@@ -114,5 +121,53 @@ class MotionPhotoDiagnosticFormatterTest {
         assertTrue(text.contains("APP4 0xFFE4"))
         assertTrue(text.contains("bytes after EOI: 1000"))
         assertTrue(text.contains("SAMSUNG_FORMAT_NOT_YET_IDENTIFIED"))
+    }
+
+    @Test
+    fun samsungClipboardIncludesStructureButNeverRawPrivatePayload() {
+        val secret = "private-original-path-/storage/emulated/0/DCIM/secret.jpg"
+        val report = MotionPhotoDiagnostic(
+            documentUri = "content://private/document",
+            displayName = "secret.jpg",
+            mimeType = "image/jpeg",
+            fileSizeBytes = 1_000L,
+            exifMake = null,
+            exifModel = null,
+            exifSoftware = null,
+            xmpSources = emptyList(),
+            currentStatus = MotionPhotoStatus.UNKNOWN,
+            currentReason = MotionPhotoReason.XMP_NOT_FOUND,
+            currentEvidence = MotionPhotoEvidence(),
+            samsungInvestigation = SamsungMotionInvestigation(
+                sefTrailer = SamsungSefTrailerEvidence(
+                    state = SamsungSefTrailerState.STRUCTURE_CONFIRMED,
+                    seftPresent = true,
+                    sefhPresent = true,
+                    photoEditor = SamsungPhotoEditorEvidence(
+                        present = true,
+                        payloadOffset = 100,
+                        payloadLength = secret.length.toLong(),
+                        structuredPayload = true,
+                        motionRelatedKeys = listOf("MOTION_START_KEY_PRESENT"),
+                    ),
+                    motionData = SamsungMotionDataEvidence(
+                        present = true,
+                        payloadOffset = 200,
+                        payloadLength = 12,
+                        prefix = "mpv2",
+                        format = SamsungMotionDataFormat.MPV2_REFERENCE,
+                    ),
+                ),
+            ),
+        )
+
+        val text = report.toDiagnosticText()
+
+        assertTrue(text.contains("SEFT present: true"))
+        assertTrue(text.contains("0x0A30 MotionPhoto_Data"))
+        assertTrue(text.contains("MOTION_START_KEY_PRESENT"))
+        assertFalse(text.contains(secret))
+        assertFalse(text.contains("content://private/document"))
+        assertFalse(text.contains("secret.jpg"))
     }
 }

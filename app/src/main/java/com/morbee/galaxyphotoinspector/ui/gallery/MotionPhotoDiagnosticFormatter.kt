@@ -62,7 +62,6 @@ internal fun MotionPhotoDiagnostic.toDiagnosticText(): String = buildString {
         appendLine("- length bytes: ${postEoi.lengthBytes}")
         appendLine("- scanned bytes: ${postEoi.scannedBytes}")
         appendLine("- scan truncated: ${postEoi.scanTruncated}")
-        appendLine("- prefix hex: ${postEoi.prefixHex?.take(MAX_CLIPBOARD_PREFIX_CHARS) ?: "none"}")
         appendLine("- signatures: ${postEoi.signatures.ifEmpty { listOf("none") }.joinToString()}")
     } ?: appendLine("- none")
     appendLine("Provider metadata:")
@@ -97,6 +96,54 @@ internal fun MotionPhotoDiagnostic.toDiagnosticText(): String = buildString {
         "- observations: " +
             samsungInvestigation.observations.ifEmpty { listOf("none") }.joinToString()
     )
+    val sef = samsungInvestigation.sefTrailer
+    appendLine("Samsung SEF / SEFT investigation:")
+    appendLine("- trailer state: ${sef.state.name}")
+    appendLine("- SEFT present: ${sef.seftPresent}")
+    appendLine("- SEFH present: ${sef.sefhPresent}")
+    appendLine("- footer offset: ${sef.footerOffset ?: "UNKNOWN"}")
+    appendLine("- directory offset: ${sef.directoryOffset ?: "UNKNOWN"}")
+    appendLine("- directory version: ${sef.directoryVersion ?: "UNKNOWN"}")
+    appendLine("- entry count: ${sef.entryCount ?: "UNKNOWN"}")
+    appendLine("Entries:")
+    sef.entries.take(MAX_SAMSUNG_ENTRIES_IN_CLIPBOARD).forEach { entry ->
+        appendLine(
+            "- ${formatSamsungTag(entry.tagId)} ${entry.recognizedName ?: "UNKNOWN"}; " +
+                "payload offset=${entry.payloadOffset}; payload length=${entry.payloadLength}"
+        )
+    }
+    if (sef.entries.size > MAX_SAMSUNG_ENTRIES_IN_CLIPBOARD) {
+        appendLine("- entry output truncated at $MAX_SAMSUNG_ENTRIES_IN_CLIPBOARD records")
+    }
+    appendLine("0x0BA1 PhotoEditor_Re_Edit_Data:")
+    appendLine("- present: ${sef.photoEditor.present}")
+    appendLine("- payload offset: ${sef.photoEditor.payloadOffset ?: "UNKNOWN"}")
+    appendLine("- payload length: ${sef.photoEditor.payloadLength ?: "UNKNOWN"}")
+    appendLine("- structured payload: ${sef.photoEditor.structuredPayload ?: "UNKNOWN"}")
+    appendLine(
+        "- motion-related keys: " +
+            sef.photoEditor.motionRelatedKeys.ifEmpty { listOf("none") }.joinToString()
+    )
+    appendLine("0x0A30 MotionPhoto_Data:")
+    appendLine("- present: ${sef.motionData.present}")
+    appendLine("- payload offset: ${sef.motionData.payloadOffset ?: "UNKNOWN"}")
+    appendLine("- payload length: ${sef.motionData.payloadLength ?: "UNKNOWN"}")
+    appendLine("- safe prefix: ${sef.motionData.prefix ?: "none"}")
+    appendLine("- format: ${sef.motionData.format.name}")
+    appendLine("- video offset: ${sef.motionData.video.offset ?: "UNKNOWN"}")
+    appendLine("- video length: ${sef.motionData.video.length ?: "UNKNOWN"}")
+    appendLine("- video bounds valid: ${sef.motionData.video.boundsValid}")
+    appendLine("- video signature: ${sef.motionData.video.signature ?: "none"}")
+    appendLine("- ftyp/moov/mdat: ${sef.motionData.video.ftypPresent}/" +
+        "${sef.motionData.video.moovPresent}/${sef.motionData.video.mdatPresent}")
+    appendLine("- video issue: ${sef.motionData.video.issue ?: "none"}")
+    appendLine("0x0A31 MotionPhoto_Version:")
+    appendLine("- present: ${sef.motionVersion.present}")
+    appendLine("- payload offset: ${sef.motionVersion.payloadOffset ?: "UNKNOWN"}")
+    appendLine("- payload length: ${sef.motionVersion.payloadLength ?: "UNKNOWN"}")
+    appendLine("- safe summary: ${sef.motionVersion.safeSummary ?: "none"}")
+    appendLine("- parser issues: ${sef.issues.ifEmpty { listOf("none") }.joinToString()}")
+    appendLine("- production classification: ${samsungInvestigation.result.name}")
     appendLine("Notes:")
     if (notes.isEmpty()) appendLine("- none") else notes.forEach { appendLine("- $it") }
 }
@@ -142,8 +189,11 @@ private fun StringBuilder.appendEvidence(label: String, evidence: MotionPhotoEvi
 
 private fun propertyNameOnly(property: String): String = property.substringBefore('=').take(240)
 
+private fun formatSamsungTag(tag: Int): String = "0x%04X".format(tag)
+
 private const val MAX_CLIPBOARD_SEGMENTS = 128
 private const val MAX_CLIPBOARD_PREFIX_CHARS = 48
 private const val MAX_PROVIDER_COLUMNS_IN_CLIPBOARD = 32
 private const val MAX_PROVIDER_SUMMARY_CHARS = 240
 private const val MAX_RELATED_FILES_IN_CLIPBOARD = 24
+private const val MAX_SAMSUNG_ENTRIES_IN_CLIPBOARD = 128

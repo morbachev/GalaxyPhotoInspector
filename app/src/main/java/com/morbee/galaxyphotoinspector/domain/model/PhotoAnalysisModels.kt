@@ -162,14 +162,95 @@ data class RelatedFileInvestigation(
 enum class SamsungEvidenceLevel {
     NONE,
     OBSERVED,
-    UNCONFIRMED,
+    STRUCTURE_CONFIRMED,
+    MOTION_METADATA_CONFIRMED,
+    VIDEO_REFERENCE_CONFIRMED,
+    VIDEO_STRUCTURE_CONFIRMED,
 }
 
 enum class SamsungInvestigationReason {
     SAMSUNG_FORMAT_NOT_YET_IDENTIFIED,
+    SEF_TRAILER_NOT_PRESENT,
+    SEF_TRAILER_MALFORMED,
+    SEF_TRAILER_READ_ERROR,
+    SEF_STRUCTURE_DIAGNOSTIC_ONLY,
+    SAMSUNG_MOTION_DATA_UNSUPPORTED,
+    SAMSUNG_VIDEO_STRUCTURE_UNCONFIRMED,
     JPEG_STRUCTURE_UNAVAILABLE,
     UNSUPPORTED_PRIMARY_FORMAT,
 }
+
+enum class SamsungSefTrailerState {
+    NOT_PRESENT,
+    STRUCTURE_CONFIRMED,
+    MALFORMED,
+    READ_ERROR,
+}
+
+enum class SamsungMotionDataFormat {
+    NOT_PRESENT,
+    MPV2_REFERENCE,
+    MPV3_REFERENCE,
+    EMBEDDED_VIDEO,
+    UNKNOWN,
+}
+
+data class SamsungSefEntryEvidence(
+    val tagId: Int,
+    val recognizedName: String?,
+    val payloadOffset: Long,
+    val payloadLength: Long,
+)
+
+data class SamsungPhotoEditorEvidence(
+    val present: Boolean = false,
+    val payloadOffset: Long? = null,
+    val payloadLength: Long? = null,
+    val structuredPayload: Boolean? = null,
+    val motionRelatedKeys: List<String> = emptyList(),
+)
+
+data class SamsungVideoEvidence(
+    val offset: Long? = null,
+    val length: Long? = null,
+    val boundsValid: Boolean = false,
+    val signature: String? = null,
+    val ftypPresent: Boolean = false,
+    val moovPresent: Boolean = false,
+    val mdatPresent: Boolean = false,
+    val issue: String? = null,
+)
+
+data class SamsungMotionDataEvidence(
+    val present: Boolean = false,
+    val payloadOffset: Long? = null,
+    val payloadLength: Long? = null,
+    val prefix: String? = null,
+    val format: SamsungMotionDataFormat = SamsungMotionDataFormat.NOT_PRESENT,
+    val video: SamsungVideoEvidence = SamsungVideoEvidence(),
+)
+
+data class SamsungMotionVersionEvidence(
+    val present: Boolean = false,
+    val payloadOffset: Long? = null,
+    val payloadLength: Long? = null,
+    val safeSummary: String? = null,
+)
+
+data class SamsungSefTrailerEvidence(
+    val state: SamsungSefTrailerState = SamsungSefTrailerState.NOT_PRESENT,
+    val seftPresent: Boolean = false,
+    val sefhPresent: Boolean = false,
+    val footerOffset: Long? = null,
+    val directoryOffset: Long? = null,
+    val directoryVersion: Long? = null,
+    val entryCount: Int? = null,
+    val entries: List<SamsungSefEntryEvidence> = emptyList(),
+    val photoEditor: SamsungPhotoEditorEvidence = SamsungPhotoEditorEvidence(),
+    val motionData: SamsungMotionDataEvidence = SamsungMotionDataEvidence(),
+    val motionVersion: SamsungMotionVersionEvidence = SamsungMotionVersionEvidence(),
+    val issues: List<String> = emptyList(),
+)
 
 data class SamsungMotionInvestigation(
     val result: MotionPhotoStatus = MotionPhotoStatus.UNKNOWN,
@@ -177,6 +258,7 @@ data class SamsungMotionInvestigation(
         SamsungInvestigationReason.SAMSUNG_FORMAT_NOT_YET_IDENTIFIED,
     val evidenceLevel: SamsungEvidenceLevel = SamsungEvidenceLevel.NONE,
     val observations: List<String> = emptyList(),
+    val sefTrailer: SamsungSefTrailerEvidence = SamsungSefTrailerEvidence(),
 )
 
 data class MotionPhotoDiagnostic(

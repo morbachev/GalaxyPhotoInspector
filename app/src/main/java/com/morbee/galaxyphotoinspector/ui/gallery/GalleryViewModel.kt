@@ -6,12 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.morbee.galaxyphotoinspector.data.copy.CompressionCopyCriteria
 import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
 import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationStore
+import com.morbee.galaxyphotoinspector.data.copy.CopyTreeRelation
+import com.morbee.galaxyphotoinspector.data.copy.CopyTreeRelationValidator
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCancelledException
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCategory
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyExecutor
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
-import com.morbee.galaxyphotoinspector.data.copy.areDocumentTreesDisjoint
 import com.morbee.galaxyphotoinspector.data.copy.newPhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionRequestAuthorization
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
@@ -41,6 +42,7 @@ class GalleryViewModel(
     private val folderSelectionStore: FolderSelectionStore,
     private val copyDestinationStore: CopyDestinationStore,
     private val photoCopyExecutor: PhotoCopyExecutor,
+    private val copyTreeRelationValidator: CopyTreeRelationValidator,
     private val currentDevice: DeviceIdentity,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -52,6 +54,7 @@ class GalleryViewModel(
     private var selectionGeneration = 0L
     private var deletionTokenSequence = 0L
     private var copyTokenSequence = 0L
+    private var copyDestinationValidationGeneration = 0L
     private var activeDeletion: ActiveDeletion? = null
     private var activeCopyPlan: PhotoCopyPlan? = null
     private var copyJob: Job? = null
@@ -63,12 +66,13 @@ class GalleryViewModel(
         if (initialized) return
         initialized = true
         val access = currentAccessOrNull()
-        copyDestinationAccess = currentCopyDestinationOrNull(access)
+        copyDestinationAccess = null
         if (access == null) {
             moveToUnselected(error = null)
             return
         }
         loadCached(access)
+        restoreCopyDestination(access)
     }
 
     /**
@@ -90,7 +94,7 @@ class GalleryViewModel(
         // Even if a provider returns an unrequested transient WRITE flag, the analysis boundary
         // stores and exposes this source as read-only.
         val readOnlyAccess = access.copy(canWrite = false)
-        dropCopyDestinationIfOverlapping(readOnlyAccess)
+        clearCopyDestinationForSourceChange()
         try {
             folderSelectionStore.persist(readOnlyAccess)
         } catch (_: LocalFolderRequiredException) {
@@ -267,25 +271,47 @@ class GalleryViewModel(
         val state = _uiState.value
         if (state.allMutatingControlsLocked || state.isAnalyzing) return
         val source = state.folderAccess
-        val sourceDocumentId = source?.documentId
-        if (source == null || sourceDocumentId.isNullOrBlank() ||
-            !areDocumentTreesDisjoint(sourceDocumentId, access.documentId)
-        ) {
-            _uiState.update { it.copy(copyError = CopyError.DESTINATION_OVERLAPS_SOURCE) }
-            return
-        }
-        try {
-            copyDestinationStore.persist(access)
-            copyDestinationAccess = access
-            _uiState.update {
-                it.copy(
-                    copyDestination = access,
-                    copyError = null,
-                    copyResult = null,
+        val sourceDocumentId = source?.documentId ?: return
+        val validationGeneration = ++copyDestinationValidationGeneration
+        _uiState.update { it.copy(copyDestination = null, copyError = null, copyResult = null) }
+        copyDestinationAccess = null
+        viewModelScope.launch {
+            val relation = try {
+                copyTreeRelationValidator.validate(
+                    sourceTreeUri = source.tree.value,
+                    sourceTreeDocumentId = sourceDocumentId,
+                    destination = access,
                 )
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                CopyTreeRelation.UNKNOWN
             }
-        } catch (_: Exception) {
-            _uiState.update { it.copy(copyError = CopyError.DESTINATION_ACCESS_FAILED) }
+            if (validationGeneration != copyDestinationValidationGeneration ||
+                _uiState.value.folderAccess != source
+            ) return@launch
+            if (relation != CopyTreeRelation.DISJOINT) {
+                runCatching { copyDestinationStore.clear() }
+                _uiState.update {
+                    it.copy(
+                        copyError = if (relation == CopyTreeRelation.UNKNOWN) {
+                            CopyError.DESTINATION_ACCESS_FAILED
+                        } else {
+                            CopyError.DESTINATION_OVERLAPS_SOURCE
+                        }
+                    )
+                }
+                return@launch
+            }
+            try {
+                copyDestinationStore.persist(access)
+                copyDestinationAccess = access
+                _uiState.update {
+                    it.copy(copyDestination = access, copyError = null, copyResult = null)
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(copyError = CopyError.DESTINATION_ACCESS_FAILED) }
+            }
         }
     }
 
@@ -511,29 +537,20 @@ class GalleryViewModel(
         null
     }
 
-    private fun currentCopyDestinationOrNull(source: FolderAccess?): CopyDestinationAccess? = try {
-        val destination = copyDestinationStore.current() ?: return null
-        val sourceDocumentId = source?.documentId ?: return destination
-        if (areDocumentTreesDisjoint(sourceDocumentId, destination.documentId)) {
-            destination
-        } else {
-            copyDestinationStore.clear()
+    private fun restoreCopyDestination(source: FolderAccess) {
+        val destination = try {
+            copyDestinationStore.current()
+        } catch (_: Exception) {
             null
-        }
-    } catch (_: Exception) {
-        null
+        } ?: return
+        selectCopyDestination(destination)
     }
 
-    private fun dropCopyDestinationIfOverlapping(source: FolderAccess) {
-        val destination = copyDestinationAccess ?: return
-        val sourceDocumentId = source.documentId
-        if (sourceDocumentId.isNullOrBlank() ||
-            !areDocumentTreesDisjoint(sourceDocumentId, destination.documentId)
-        ) {
-            copyDestinationStore.clear()
-            copyDestinationAccess = null
-            _uiState.update { it.copy(copyDestination = null) }
-        }
+    private fun clearCopyDestinationForSourceChange() {
+        copyDestinationValidationGeneration++
+        runCatching { copyDestinationStore.clear() }
+        copyDestinationAccess = null
+        _uiState.update { it.copy(copyDestination = null) }
     }
 
     private fun revokeSelection() {
@@ -601,10 +618,8 @@ class GalleryViewModel(
             _uiState.update { it.copy(copyError = CopyError.DESTINATION_NOT_SELECTED) }
             return
         }
-        if (source == null || sourceDocumentId.isNullOrBlank() ||
-            !areDocumentTreesDisjoint(sourceDocumentId, destination.documentId)
-        ) {
-            _uiState.update { it.copy(copyError = CopyError.DESTINATION_OVERLAPS_SOURCE) }
+        if (source == null || sourceDocumentId.isNullOrBlank()) {
+            _uiState.update { it.copy(copyError = CopyError.COPY_FAILED) }
             return
         }
         if (photos.isEmpty()) {
@@ -687,6 +702,7 @@ class GalleryViewModel(
         private val folderSelectionStore: FolderSelectionStore,
         private val copyDestinationStore: CopyDestinationStore,
         private val photoCopyExecutor: PhotoCopyExecutor,
+        private val copyTreeRelationValidator: CopyTreeRelationValidator,
         private val currentDevice: DeviceIdentity,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -699,6 +715,7 @@ class GalleryViewModel(
                 folderSelectionStore,
                 copyDestinationStore,
                 photoCopyExecutor,
+                copyTreeRelationValidator,
                 currentDevice,
             ) as T
         }
