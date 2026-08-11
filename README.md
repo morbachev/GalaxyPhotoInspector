@@ -20,10 +20,13 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
 - Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。ただし現行版は動画trackを解析しないため、metadataと`ftyp`まで一致しても `UNKNOWN / VIDEO_TRACK_UNCONFIRMED` とする。
 - Motion Photo、UNKNOWN、NOT_MOTIONの各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
-- Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy investigation」に分離する。Samsung側は証拠収集専用で、形式が確定するまで必ず `UNKNOWN / SAMSUNG_FORMAT_NOT_YET_IDENTIFIED` とする。
+- Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy investigation」に分離する。Samsung側は証拠収集専用で、SEFT構造や動画領域まで確認できてもproduction判定は必ず `UNKNOWN` のままとする。
+- JPEG末尾8 byteの `size + SEFT` footerから逆算した範囲だけをSamsung SEF候補として読み、`SEFH + version + entry count + 12 byte directory entries` と各data recordをlittle-endianで整合確認する。単なるmagic検索ではSEFT entryを確定しない。
+- Samsung entryのうち `0x0BA1 PhotoEditor_Re_Edit_Data`、`0x0A30 MotionPhoto_Data`、`0x0A31 MotionPhoto_Version` を優先診断する。PhotoEditor payloadはraw表示せず、限定したMotion関連keyの有無だけを示す。
+- `MotionPhoto_Data` は、12 byteの`mpv2`/`mpv3`参照情報またはpayload自身に埋め込まれた動画候補として分ける。offset/sizeを検証した範囲だけを読み、top-level ISOBMFFの`ftyp`/`moov`/`mdat`をbox size・large size・境界込みで確認する。
 - 写真ごとのMotion Photo診断画面で、Document URI、MIME、サイズ、EXIF、XMP取得元、関連namespace/property、Container項目、ISOBMFF確認状況、推定offset/長さ、判定理由を要約表示する。
 - JPEGはSOI、APP0〜APP15、COM、DQT、DHT、SOF、SOS、entropy-coded data、EOIを構造的に区別し、marker offset/lengthと限定prefixだけを表示する。Exif APP1/TIFFの存在とExifInterface結果も分けて表示する。
-- EOI後のbyte数・限定magic/signatureを診断し、`ftyp`がない付加データも「存在しない」とは扱わない。ただし付加データだけでMotion Photoと判定しない。
+- EOI後のbyte数・限定magic/signatureを診断し、`ftyp`がない付加データも「存在しない」とは扱わない。ただし付加データだけでMotion Photoと判定しない。任意の4 printable bytesを1 byteずつずらす旧`BOX_LIKE_*`表示は廃止し、`ftyp`はbox開始位置・size・file boundary・major brandまで整合する候補だけを表示する。
 - 対象Document URIから変換できる同一MediaStore行の公開columnを個別に照会し、利用可能／null／拒否／未対応を表示する。API 36のOEM metadata用権限は追加せず、拒否された場合も診断結果として表示する。
 - 選択tree内かつ診断対象と同じ親フォルダだけを上限付きで照会し、同一・類似basename、sidecar、hidden、video候補を診断証拠として表示する。関連ファイルだけではMotion Photoと判定しない。
 - 診断テキストを明示操作でAndroidのクリップボードへコピーできる。ファイル名、Document URI、パス、vendor property値、生XMP、写真本体、画像データは含めず、Androidの機密クリップフラグを付ける。
@@ -53,6 +56,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - Galaxy S25 Ultra固有形式を実ファイルの診断根拠なしに推測してMOTIONと判定すること。
 - 動画内の `moov` / `trak` / `vide` を検証してMotion Photoを確定すること。実装されるまでは`ftyp`だけで確定しない。
 - Samsung GalleryがS25 Ultraの対象JPEGをMotion Photoと認識する根拠を確定すること。現時点ではファイル内独自構造、公開OEM metadata、sidecar等のどれかも断定しない。
+- HEIC/AVIFの`sefd` boxなど、terminal `SEFT` trailer以外のSamsung独自格納形式を確定診断すること。今回のSamsung parserは実機証拠が得られたJPEG末尾SEFTの診断を優先する。
 
 個別ファイルのEXIF/XMPが壊れている、読み取り権限がない、形式が未対応などの場合は、そのファイルを `UNKNOWN` またはスキップとして扱い、可能な限り残りの解析を続行します。
 
@@ -66,7 +70,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - アプリ復帰、通知パネル表示、ホーム復帰、画面回転では全件再走査しない。
 - 手動の写真診断時だけ、対象Document URI、そこから変換できる同一MediaStore URI、対象の親ディレクトリ内の子要素を照会する。MediaStore collection全件走査や選択tree外探索は行わない。
 - コピー時もsourceは選択tree配下の各Document URIだけをREADで開く。destinationは別の `ACTION_OPEN_DOCUMENT_TREE` で選択したtree直下だけを一覧・新規作成・検証する。
-- sourceとdestinationが同一、または一方が他方の配下である場合は安全に分離できないためコピーを拒否する。
+- sourceとdestinationはexactなExternalStorageProvider authority・tree URI・document ID・volumeを確認し、同一volumeでは `DocumentsContract.isChildDocument()` を双方向に問い合わせる。同一tree、source配下、destination配下、Provider error・判定不能はいずれもdestination一覧取得や新規作成より前にコピーを拒否する。document IDの`trim()`や`startsWith()`は安全境界に使用しない。
 
 キャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
 
@@ -109,7 +113,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - `ACTION_SEND` / `ACTION_SEND_MULTIPLE` を使用しない。
 - ログへ写真名、URI、実パスを出力しない。
 
-Motion Photo診断画面の「診断テキストをコピー」をユーザーが押した場合だけ、個別写真を識別するファイル名、Document URI、パス、関連ファイル名、raw XMPを除いた要約メタデータをAndroidのクリップボードへ保存します。marker種別・offset・length・限定HEX、EOI後サイズ、Provider column名と状態、関連ファイルの分類だけを含めます。`ClipDescription.EXTRA_IS_SENSITIVE` を設定し、自動コピー、共有Intent、ネットワーク送信は行いません。
+Motion Photo診断画面の「診断テキストをコピー」をユーザーが押した場合だけ、個別写真を識別するファイル名、Document URI、パス、関連ファイル名、raw XMP、raw SEF payloadを除いた要約メタデータをAndroidのクリップボードへ保存します。marker種別・offset・length・限定HEX、EOI後サイズ、Provider column名と状態、関連ファイルの分類、SEFT footer/directory、tag ID、payload offset/length、Motion関連keyの存在、動画範囲とbox確認結果だけを含めます。`ClipDescription.EXTRA_IS_SENSITIVE` を設定し、自動コピー、共有Intent、ネットワーク送信は行いません。
 
 ビルド時に、マージ済みManifestの権限・exported component allow-listと、本番ソースの写真変更・共有・MediaStore全件走査・ネットワークAPI禁止を検査します。
 
@@ -121,6 +125,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - コピーはIO dispatcherで逐次stream処理し、写真本体を全件メモリへ保持しない。結果理由は最大100件、destination既存名の安全確認は最大200,000行に制限する。
 - SQLite読込・保存では256件ごととtransaction commit直前にキャンセルを確認し、キャンセルされた保存transactionをrollbackする。
 - Motion Photo診断はJPEG全体最大128 MiB、APP signature調査は1 segment最大約64 KiB・合計2 MiB、marker記録256件、EOI後と末尾は各最大64 MiBに制限する。marker、連続`0xFF`、entropy、signature、`ftyp`候補の内側ループでもキャンセルを確認する。
+- Samsung SEFT診断はdirectory最大1 MiB、entry最大4,096件、表示entry最大128件、entry名最大256 byte、PhotoEditor inspection最大64 KiB、動画box最大512件に制限する。footer、directory entry、payload probe、動画boxの各段階でキャンセルを確認し、動画本体を全量メモリへ読み込まない。
 - 関連ファイル診断は対象の親フォルダ最大10,000行、表示24件に制限する。診断画面を閉じるか別写真を開くと進行中Jobを破棄し、診断結果は永続キャッシュへ保存しない。
 - 画面は「概要 → グループ一覧 → 詳細」の段階構造とし、一覧は `LazyColumn` で表示する。
 - 巨大な重複候補グループは最初の200件だけを表示し、ユーザー操作で200件ずつ追加する。
@@ -137,7 +142,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## Release成果物
 
-- 現在のアプリ版は `versionName 1.7` / `versionCode 8`。
+- 現在のアプリ版は `versionName 1.8` / `versionCode 9`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -146,7 +151,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 ## 実機で確認すべき項目
 
 - Galaxy S25 Ultraの標準カメラで撮影したJPEG/HEIC Motion Photoが、現行の安全な判定ではどの `UNKNOWN` 理由になるかを診断すること。動画track解析追加後にだけ `MOTION` となることを確認する。
-- Samsung Galleryで再生できる既知のMotion Photoで「診断情報を見る」を開き、JPEG marker一覧、Exif APP1/TIFF、EOI offsetと後続byte、APP signature、公開Provider column、関連ファイル、Samsung evidenceを確認し、匿名化された診断コピーを開発側へ返すこと。
+- Samsung Galleryで再生できる既知のMotion Photoで「診断情報を見る」を開き、`SEFT present`、`SEFH present`、footer/directory offset、entry count、0x0BA1/0x0A30/0x0A31の有無、MotionPhoto_Data format、video offset/length、ftyp/moov/mdat、Samsung evidence levelを確認し、匿名化された診断コピーを開発側へ返すこと。
 - Motion Photoが0件のままでも、UNKNOWN件数と理由分類が表示され、根拠が未確認の写真を誤ってMOTIONにしないこと。
 - Motion Photoではない写真、編集後に動画部分が失われた写真、壊れた写真が誤って `MOTION` にならないこと。
 - S25 Ultraで撮影した写真のEXIF Make/Modelが「現在の端末」と判定されること。
@@ -167,7 +172,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - 削除transaction中は、システムBack/横スワイプ、カード、グループ、さらに表示、診断、診断コピーが無効であること。
 - アプリ内削除確認にファイル名と相対パスの一覧が表示され、OS確認へ渡る対象と一致すること。
 - 削除後も上書き・移動・リネーム・コピー・共有・外部送信が発生しないこと。
-- sourceとdestinationを別フォルダとして選び、同一tree、source配下、sourceの祖先をdestinationにした場合はコピー選択が拒否されること。
+- sourceとdestinationを別フォルダとして選び、同一tree、source配下、sourceの祖先をdestinationにした場合はProvider-backed判定でコピー選択が拒否されること。sibling folderは選択でき、Providerが親子照会を拒否した場合は安全側でコピー不可になること。
 - Motion一覧では `MOTION` だけがコピー確認へ入り、`UNKNOWN` / `NOT_MOTION` が対象件数に含まれないこと。
 - Samsung Galleryで再生できる確定Motion Photoをコピーし、コピー側でもMotion Photoとして認識・再生できること。これは実ファイルなしでは自動確認できない。
 - destinationに同名ファイルがある場合、既存ファイルが変化せず `_1` 等の別名が作られること。
