@@ -2027,7 +2027,13 @@ private fun MotionPhotoDiagnosticReport(
                         append(" / ftyp=").append(sef.motionData.video.ftypPresent)
                         append(" / moov=").append(sef.motionData.video.moovPresent)
                         append(" / mdat=").append(sef.motionData.video.mdatPresent)
+                        append(" / vide=").append(sef.motionData.video.videoTrackConfirmed)
+                        append(" / boxes=").append(sef.motionData.video.inspectedBoxCount)
                     },
+                )
+                DiagnosticCollection(
+                    "Known video sample entries",
+                    sef.motionData.video.knownVideoSampleEntries,
                 )
                 Text(
                     stringResource(R.string.samsung_motion_version_entry),

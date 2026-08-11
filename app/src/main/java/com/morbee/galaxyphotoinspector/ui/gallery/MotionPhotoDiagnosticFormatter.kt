@@ -136,6 +136,12 @@ internal fun MotionPhotoDiagnostic.toDiagnosticText(): String = buildString {
     appendLine("- video signature: ${sef.motionData.video.signature ?: "none"}")
     appendLine("- ftyp/moov/mdat: ${sef.motionData.video.ftypPresent}/" +
         "${sef.motionData.video.moovPresent}/${sef.motionData.video.mdatPresent}")
+    appendLine("- video track confirmed: ${sef.motionData.video.videoTrackConfirmed}")
+    appendLine("- inspected box count: ${sef.motionData.video.inspectedBoxCount}")
+    appendLine(
+        "- known video sample entries: " +
+            sef.motionData.video.knownVideoSampleEntries.ifEmpty { listOf("none") }.joinToString()
+    )
     appendLine("- video issue: ${sef.motionData.video.issue ?: "none"}")
     appendLine("0x0A31 MotionPhoto_Version:")
     appendLine("- present: ${sef.motionVersion.present}")

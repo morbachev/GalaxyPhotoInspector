@@ -27,12 +27,12 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - EXIF SoftwareとMotion Photoの判定理由を取得し、必要最小限のメタデータとして保存する。
 - 実行端末の `Build.MANUFACTURER` / `Build.MODEL` とEXIFを正規化比較し、「現在端末」「現在端末以外」「UNKNOWN」に分類する。
 - 現在端末以外または端末情報不明の大容量画像を、指定サイズ以上・サイズ降順の「圧縮候補」として表示する。
-- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、`MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。ただし現行版は動画trackを解析しないため、metadataと`ftyp`まで一致しても `UNKNOWN / VIDEO_TRACK_UNCONFIRMED` とする。
+- Android Motion Photo Format 1.0のnamespace、Camera属性、Container項目、MIME、Length、順序、個数とファイルbox構造を確認し、さらにbounded ISOBMFF parserで `moov/trak/mdia/hdlr(vide)` を確認して `MOTION` / `NOT_MOTION` / `UNKNOWN` に分類する。
 - Motion Photo、UNKNOWN、NOT_MOTIONの各件数、Motion Photoファイル総容量、静止画部分とMotion部分の推定容量を表示する。
-- Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy investigation」に分離する。Samsung側は証拠収集専用で、SEFT構造や動画領域まで確認できてもproduction判定は必ず `UNKNOWN` のままとする。
+- Motion検出を「Standard / Google Motion Photo detector」と「Samsung / Galaxy detector」に分離する。Samsung側は端末名を根拠にせず、JPEG、SEFT/SEFH、唯一の`0x0A30`、payload境界、`ftyp`/`moov`/`mdat`、少なくとも1本の`vide` trackをすべて確認した場合だけproduction判定を`MOTION`へ昇格する。証拠不足や矛盾は`UNKNOWN`へ倒す。
 - JPEG末尾8 byteの `size + SEFT` footerから逆算した範囲だけをSamsung SEF候補として読み、`SEFH + version + entry count + 12 byte directory entries` と各data recordをlittle-endianで整合確認する。単なるmagic検索ではSEFT entryを確定しない。
 - Samsung entryのうち `0x0BA1 PhotoEditor_Re_Edit_Data`、`0x0A30 MotionPhoto_Data`、`0x0A31 MotionPhoto_Version` を優先診断する。PhotoEditor payloadはraw表示せず、限定したMotion関連keyの有無だけを示す。
-- `MotionPhoto_Data` は、既知の12 byte `mpv2`参照情報またはpayload自身に埋め込まれた動画候補として分ける。未確認のversionを参照形式と推測せず`UNKNOWN`にし、offset/sizeを検証した範囲だけを読み、top-level ISOBMFFの`ftyp`/`moov`/`mdat`をbox size・large size・境界込みで確認する。
+- `MotionPhoto_Data` は、既知の12 byte `mpv2`参照情報またはpayload自身に埋め込まれた動画候補として分ける。未確認のversionを参照形式と推測せず`UNKNOWN`にし、offset/sizeを検証した範囲だけを読み、ISOBMFFの`ftyp`/`moov`/`mdat`と`moov/trak/mdia/hdlr(vide)`をbox size・large size・境界・上限込みで確認する。0x0A31、0x0BA1、EXIF Make/Model、codec名は必須条件にしない。
 - 写真ごとのMotion Photo診断画面で、Document URI、MIME、サイズ、EXIF、XMP取得元、関連namespace/property、Container項目、ISOBMFF確認状況、推定offset/長さ、判定理由を要約表示する。
 - JPEGはSOI、APP0〜APP15、COM、DQT、DHT、SOF、SOS、entropy-coded data、EOIを構造的に区別し、marker offset/lengthと限定prefixだけを表示する。Exif APP1/TIFFの存在とExifInterface結果も分けて表示する。
 - EOI後のbyte数・限定magic/signatureを診断し、`ftyp`がない付加データも「存在しない」とは扱わない。ただし付加データだけでMotion Photoと判定しない。任意の4 printable bytesを1 byteずつずらす旧`BOX_LIKE_*`表示は廃止し、`ftyp`はbox開始位置・size・file boundary・major brandまで整合する候補だけを表示する。
@@ -63,8 +63,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - `UNKNOWN` のMotion PhotoをMotion Photoと断定すること。
 - JPEG Extended XMPの分割データ結合、HEIC/AVIF内の別XMP item/boxの汎用探索。
 - Galaxy S25 Ultra固有形式を実ファイルの診断根拠なしに推測してMOTIONと判定すること。
-- 動画内の `moov` / `trak` / `vide` を検証してMotion Photoを確定すること。実装されるまでは`ftyp`だけで確定しない。
-- Samsung GalleryがS25 Ultraの対象JPEGをMotion Photoと認識する根拠を確定すること。現時点ではファイル内独自構造、公開OEM metadata、sidecar等のどれかも断定しない。
+- Galaxy S25 Ultra実ファイルで、v2.1のstrict detectorが期待どおり`MOTION / SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED`になることの最終実機確認。
 - HEIC/AVIFの`sefd` boxなど、terminal `SEFT` trailer以外のSamsung独自格納形式を確定診断すること。今回のSamsung parserは実機証拠が得られたJPEG末尾SEFTの診断を優先する。
 - 原寸表示、pixel等倍、pinch zoom、動画・Motion Photo再生、写真編集。
 - Viewerからのswipe削除・swipeコピー・swipe選択。横swipeは前後写真への移動だけに使用する。
@@ -141,7 +140,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - Viewerは固定済みのメタデータ参照リストと現在pageだけを保持し、現在pageの前後1枚だけをCompose Pagerの追加表示対象にする。Gridと共通の24 MiB LRUを使い、preview requestは最大1,200×1,200 pxに制限する。pageがcompositionから外れた場合は同じ読み取りJobと`CancellationSignal`をキャンセルする。
 - 選択状態はViewModelのdocument IDをkeyとする`LinkedHashMap`とID `Set`で管理し、合計容量を選択・解除時に増減する。上限は10,000件で、削除1回の安全上限2,000件とは分離する。現在表示中との突合はhash setで行い、毎recompositionのO(n²)探索を避ける。
 - filterはO(n)、stable sortはO(n log n)でIOを行わず、`Dispatchers.Default`で処理する。10,000件の複合filter・sort、10,000件の選択、1,000 pageの高速なViewer位置更新をsynthetic metadataでテストする。
-- Samsung SEFT診断はdirectory最大1 MiB、entry最大4,096件、表示entry最大128件、entry名最大256 byte、PhotoEditor inspection最大64 KiB、動画box最大512件に制限する。footer、directory entry、payload probe、動画boxの各段階でキャンセルを確認し、動画本体を全量メモリへ読み込まない。
+- Samsung SEFT診断はdirectory最大1 MiB、entry最大4,096件、表示entry最大128件、entry名最大256 byte、PhotoEditor inspection最大64 KiB、ISOBMFF box最大2,048件、nest 8階層、track 64本に制限する。footer、directory entry、payload probe、動画boxの各段階でキャンセルを確認し、`mdat`動画本体を読み込まない。
 - 関連ファイル診断は対象の親フォルダ最大10,000行、表示24件に制限する。診断画面を閉じるか別写真を開くと進行中Jobを破棄し、診断結果は永続キャッシュへ保存しない。
 - 画面は「概要 → サムネイルGrid／重複グループ一覧 → 横swipe Viewer → 技術診断」の段階構造とし、写真は `LazyVerticalGrid`、重複グループは少数preview付き `LazyColumn` で表示する。
 - 巨大な重複候補グループは最初の200件だけを表示し、ユーザー操作で200件ずつ追加する。
@@ -152,13 +151,13 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## 今後予定している機能
 
-1. Galaxy S25 Ultra実ファイルの匿名化診断結果をもとに、推測せずSamsung Motion Photo判定を確定する。
+1. Galaxy S25 Ultra実ファイルでv2.1のSamsung判定結果を再確認し、未観測variantは推測せずfixtureを追加する。
 2. Motion Photoの静止画化や画像圧縮を行う場合も、原本ではなくユーザーが選択した作業用コピーを対象にする。
 3. 実機計測をもとに、必要ならViewer用preview cacheと大規模メタデータPagingを調整する。
 
 ## Release成果物
 
-- 現在のアプリ版は `versionName 2.0` / `versionCode 11`。
+- 現在のアプリ版は `versionName 2.1` / `versionCode 12`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -166,8 +165,8 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## 実機で確認すべき項目
 
-- Galaxy S25 Ultraの標準カメラで撮影したJPEG/HEIC Motion Photoが、現行の安全な判定ではどの `UNKNOWN` 理由になるかを診断すること。動画track解析追加後にだけ `MOTION` となることを確認する。
-- Samsung Galleryで再生できる既知のMotion Photoで「診断情報を見る」を開き、`SEFT present`、`SEFH present`、footer/directory offset、entry count、0x0BA1/0x0A30/0x0A31の有無、MotionPhoto_Data format、video offset/length、ftyp/moov/mdat、Samsung evidence levelを確認し、匿名化された診断コピーを開発側へ返すこと。
+- Galaxy S25 Ultraの標準カメラで撮影しSamsung Galleryで再生できる既知のJPEG Motion Photoが、`MOTION / SAMSUNG_SEFT_MOTION_VIDEO_CONFIRMED`になること。HEIC/AVIFや別SEF variantは証拠が揃わなければ`UNKNOWN`のままでよい。
+- 「診断情報を見る」で`SEFT present`、`SEFH present`、footer/directory offset、entry count、0x0A30、MotionPhoto_Data offset/length、ftyp/moov/mdat、`video track confirmed: true`、Samsung resultを確認する。0x0A31/0x0BA1がなくても上記構造が揃えばMOTIONになること。
 - Motion Photoが0件のままでも、UNKNOWN件数と理由分類が表示され、根拠が未確認の写真を誤ってMOTIONにしないこと。
 - Motion Photoではない写真、編集後に動画部分が失われた写真、壊れた写真が誤って `MOTION` にならないこと。
 - S25 Ultraで撮影した写真のEXIF Make/Modelが「現在の端末」と判定されること。

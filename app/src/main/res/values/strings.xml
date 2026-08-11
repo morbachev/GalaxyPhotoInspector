@@ -208,7 +208,7 @@
     <string name="reason_video_track_unconfirmed">Format 1 metadataとftypは確認済み・実動画track未確認</string>
     <string name="standard_motion_investigation">Standard / Google Motion Photo</string>
     <string name="samsung_motion_investigation">Samsung / Galaxy Motion investigation</string>
-    <string name="samsung_investigation_notice">Samsung固有形式は未確定です。表示された証拠だけでMotion Photoとは判定しません。</string>
+    <string name="samsung_investigation_notice">端末名では判定しません。厳格なSEFT境界・ISOBMFF構造・video trackがすべて確認できた場合だけMOTIONです。</string>
     <string name="samsung_evidence_level">Samsung固有証拠レベル</string>
     <string name="samsung_investigation_reason">Samsung調査理由</string>
     <string name="samsung_sef_trailer_state">SEF / SEFT trailer状態</string>
@@ -265,7 +265,7 @@
     <string name="copy_destination_not_selected">未選択</string>
     <string name="copy_destination_scope_notice">このフォルダだけが作業用コピーの作成先です。解析元と重なるフォルダは拒否します。</string>
     <string name="select_copy_destination">コピー先を選択</string>
-    <string name="motion_copy_waiting_for_confirmation">UNKNOWNはコピー対象にしません。現在は確定したMOTIONがないため、Motion Photo抽出コピーは判定器の確定待ちです。</string>
+    <string name="motion_copy_waiting_for_confirmation">UNKNOWNはコピー対象にしません。現在の表示条件には、構造を確認できたMOTIONがありません。</string>
     <string name="compression_copy_only_notice">このアプリは圧縮を行いません。作成したコピーを別の画像ソフトで加工してください。</string>
     <string name="copy_confirmation_title">作業用コピーを作成しますか？</string>
     <string name="copy_category_label">抽出条件</string>
