@@ -101,6 +101,7 @@
     <string name="delete_unresolved_retained">未解決の写真はOS確認にも含めず、原本を残します。</string>
     <string name="delete_resolution_volume">MediaStore volume: %1$s</string>
     <string name="delete_resolution_strategy">URI解決方式: %1$s</string>
+    <string name="delete_resolution_matching_keys">照合キー: %1$s</string>
     <string name="delete_digest_revalidated">source SHA-256再照合済み: %1$,d件</string>
     <string name="delete_target_list">選択時に固定した削除対象一覧</string>
     <string name="delete_confirmation_warning">「OSの削除確認へ」を押した後、全項目を現在の実体ともう一度照合します。全件一致した場合だけAndroid OS標準の削除確認画面を表示し、OS画面で許可するまで写真は削除されません。</string>

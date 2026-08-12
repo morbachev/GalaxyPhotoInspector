@@ -2579,6 +2579,17 @@ private fun DeleteConfirmationDialog(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (prepared.resolutionSummary.matchingKeys.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            R.string.delete_resolution_matching_keys,
+                            prepared.resolutionSummary.matchingKeys.joinToString(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (prepared.resolutionSummary.digestMatchedCount > 0) {
                     Text(
                         stringResource(
