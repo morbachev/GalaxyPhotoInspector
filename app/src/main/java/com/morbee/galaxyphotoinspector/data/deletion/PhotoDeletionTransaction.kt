@@ -14,12 +14,13 @@ data class DeletionPhotoSnapshot(
     val mimeType: String,
     val sizeBytes: Long?,
     val lastModifiedMillis: Long?,
+    val width: Int? = null,
+    val height: Int? = null,
+    /** Present only for Move: SHA-256 of the source bytes whose copy was verified. */
+    val expectedSourceSha256: String? = null,
 )
 
-/**
- * Immutable selection captured before deletion preparation starts.
- * The token and generation bind every later stage to this exact selection.
- */
+/** Immutable selection captured before deletion preparation starts. */
 class DeletionSelectionSnapshot internal constructor(
     val token: Long,
     val selectionGeneration: Long,
@@ -53,17 +54,30 @@ data class CurrentPhotoIdentity(
     val mediaUri: String,
     val mediaStoreVolume: String,
     val mediaStoreId: Long,
+    val mediaStoreModifiedSeconds: Long = 0L,
+    val mediaStoreWidth: Int? = null,
+    val mediaStoreHeight: Int? = null,
+    val mediaStoreGenerationModified: Long? = null,
+    val digestStatus: DigestRevalidationStatus = DigestRevalidationStatus.NOT_REQUIRED,
+    val resolutionStrategy: MediaStoreResolutionStrategy =
+        MediaStoreResolutionStrategy.DIRECT_DOCUMENT_CONVERSION,
 )
 
-fun interface CurrentPhotoIdentitySource {
-    suspend fun readCurrent(
-        selectedTreeUri: String,
-        snapshot: DeletionPhotoSnapshot,
-    ): CurrentPhotoIdentity?
+data class DeletionResolutionSummary(
+    val selectedCount: Int,
+    val resolvedCount: Int,
+    val unresolvedByStatus: Map<MediaStoreResolutionStatus, Int>,
+    val strategyCounts: Map<MediaStoreResolutionStrategy, Int>,
+    val digestMatchedCount: Int,
+    val candidateVolumes: Set<String>,
+    val matchingKeys: Set<String>,
+) {
+    val unresolvedCount: Int get() = selectedCount - resolvedCount
 }
 
 sealed interface DeletionPreparationResult {
     data class Ready(val prepared: PreparedPhotoDeletion) : DeletionPreparationResult
+    data class NoResolvableItems(val summary: DeletionResolutionSummary) : DeletionPreparationResult
     data object StaleOrUnverifiable : DeletionPreparationResult
 }
 
@@ -77,11 +91,17 @@ fun interface PhotoDeletionPreparer {
 }
 
 class PreparedPhotoDeletion internal constructor(
+    /** The exact user selection. Used to bind token/generation and show partial resolution. */
+    val originalSelection: DeletionSelectionSnapshot,
+    /** Immutable subset that was resolved before the in-app confirmation is displayed. */
     val selection: DeletionSelectionSnapshot,
     verifiedTargets: List<CurrentPhotoIdentity>,
+    val resolutionSummary: DeletionResolutionSummary,
 ) {
     internal val verifiedTargets: List<CurrentPhotoIdentity> = verifiedTargets.immutableCopy()
-    val selectedCount: Int = selection.photos.size
+    val selectedCount: Int = originalSelection.photos.size
+    val resolvedCount: Int = selection.photos.size
+    val unresolvedCount: Int = selectedCount - resolvedCount
     val photos: List<DeletionPhotoSnapshot> = selection.photos
 }
 
@@ -104,54 +124,104 @@ class DeletionRequestAuthorization internal constructor(
 }
 
 /**
- * Pure fail-closed validator used for both preparation and the final check immediately before the
- * Android OS request. Every selected item must match; there is no partial-success result.
+ * Preparation uses policy B: safely resolved items form an immutable subset and unresolved items
+ * remain untouched. Finalization is all-or-nothing for that displayed subset.
  */
 class PhotoDeletionTransactionValidator(
-    private val currentPhotoIdentitySource: CurrentPhotoIdentitySource,
+    private val resolver: MediaStoreDeleteUriResolver,
 ) {
     suspend fun prepare(selection: DeletionSelectionSnapshot): DeletionPreparationResult {
         if (!selection.isStructurallyValid()) return DeletionPreparationResult.StaleOrUnverifiable
-        val current = verifyAll(selection) ?: return DeletionPreparationResult.StaleOrUnverifiable
+        val verified = ArrayList<CurrentPhotoIdentity>(selection.photos.size)
+        val resolvedPhotos = ArrayList<DeletionPhotoSnapshot>(selection.photos.size)
+        val unresolved = linkedMapOf<MediaStoreResolutionStatus, Int>()
+        val strategies = linkedMapOf<MediaStoreResolutionStrategy, Int>()
+        val documentIds = HashSet<String>(selection.photos.size)
+        val documentUris = HashSet<String>(selection.photos.size)
+        val mediaUris = HashSet<String>(selection.photos.size)
+        var digestMatched = 0
+        val candidateVolumes = linkedSetOf<String>()
+        val matchingKeys = linkedSetOf<String>()
+        selection.photos.forEachIndexed { index, snapshot ->
+            if (index % CANCELLATION_CHECK_INTERVAL == 0) {
+                currentCoroutineContext().ensureActive()
+            }
+            if (!documentIds.add(snapshot.documentId) || !documentUris.add(snapshot.documentUri)) {
+                return DeletionPreparationResult.StaleOrUnverifiable
+            }
+            when (val resolution = resolver.resolve(selection.selectedTreeUri, snapshot)) {
+                is MediaStoreDeleteUriResolution.Unresolved -> {
+                    resolution.diagnostic.candidateVolume?.let(candidateVolumes::add)
+                    matchingKeys += resolution.diagnostic.matchingKeys
+                    if (resolution.diagnostic.strategy != MediaStoreResolutionStrategy.NONE) {
+                        strategies.increment(resolution.diagnostic.strategy)
+                    }
+                    unresolved.increment(resolution.diagnostic.status)
+                }
+                is MediaStoreDeleteUriResolution.Resolved -> {
+                    resolution.diagnostic.candidateVolume?.let(candidateVolumes::add)
+                    matchingKeys += resolution.diagnostic.matchingKeys
+                    val current = resolution.identity
+                    if (!snapshot.matches(current) || !mediaUris.add(current.mediaUri)) {
+                        unresolved.increment(MediaStoreResolutionStatus.STALE_METADATA)
+                    } else {
+                        resolvedPhotos += snapshot
+                        verified += current
+                        strategies.increment(resolution.diagnostic.strategy)
+                        if (resolution.diagnostic.digestStatus ==
+                            DigestRevalidationStatus.MATCHED
+                        ) digestMatched++
+                    }
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val summary = DeletionResolutionSummary(
+            selectedCount = selection.photos.size,
+            resolvedCount = resolvedPhotos.size,
+            unresolvedByStatus = unresolved.toImmutableMap(),
+            strategyCounts = strategies.toImmutableMap(),
+            digestMatchedCount = digestMatched,
+            candidateVolumes = Collections.unmodifiableSet(candidateVolumes),
+            matchingKeys = Collections.unmodifiableSet(matchingKeys),
+        )
+        if (resolvedPhotos.isEmpty()) return DeletionPreparationResult.NoResolvableItems(summary)
+        val resolvedSelection = DeletionSelectionSnapshot(
+            token = selection.token,
+            selectionGeneration = selection.selectionGeneration,
+            selectedTreeUri = selection.selectedTreeUri,
+            photos = resolvedPhotos,
+        )
         return DeletionPreparationResult.Ready(
-            PreparedPhotoDeletion(selection, current)
+            PreparedPhotoDeletion(selection, resolvedSelection, verified, summary)
         )
     }
 
     suspend fun finalize(prepared: PreparedPhotoDeletion): DeletionFinalizationResult {
-        val current = verifyAll(prepared.selection)
-            ?: return DeletionFinalizationResult.StaleOrUnverifiable
+        if (!prepared.selection.isStructurallyValid()) {
+            return DeletionFinalizationResult.StaleOrUnverifiable
+        }
+        val current = ArrayList<CurrentPhotoIdentity>(prepared.selection.photos.size)
+        val mediaUris = HashSet<String>(prepared.selection.photos.size)
+        prepared.selection.photos.forEachIndexed { index, snapshot ->
+            if (index % CANCELLATION_CHECK_INTERVAL == 0) {
+                currentCoroutineContext().ensureActive()
+            }
+            val resolution = resolver.resolve(prepared.selection.selectedTreeUri, snapshot)
+                as? MediaStoreDeleteUriResolution.Resolved
+                ?: return DeletionFinalizationResult.StaleOrUnverifiable
+            if (!snapshot.matches(resolution.identity) ||
+                !mediaUris.add(resolution.identity.mediaUri)
+            ) return DeletionFinalizationResult.StaleOrUnverifiable
+            current += resolution.identity
+        }
+        currentCoroutineContext().ensureActive()
         if (current != prepared.verifiedTargets) {
             return DeletionFinalizationResult.StaleOrUnverifiable
         }
         return DeletionFinalizationResult.Ready(
             FinalizedPhotoDeletion(prepared.selection, current)
         )
-    }
-
-    private suspend fun verifyAll(
-        selection: DeletionSelectionSnapshot,
-    ): List<CurrentPhotoIdentity>? {
-        val identities = ArrayList<CurrentPhotoIdentity>(selection.photos.size)
-        val documentIds = HashSet<String>(selection.photos.size)
-        val documentUris = HashSet<String>(selection.photos.size)
-        val mediaUris = HashSet<String>(selection.photos.size)
-        selection.photos.forEachIndexed { index, snapshot ->
-            if (index % CANCELLATION_CHECK_INTERVAL == 0) {
-                currentCoroutineContext().ensureActive()
-            }
-            if (!documentIds.add(snapshot.documentId) || !documentUris.add(snapshot.documentUri)) {
-                return null
-            }
-            val current = currentPhotoIdentitySource.readCurrent(
-                selection.selectedTreeUri,
-                snapshot,
-            ) ?: return null
-            if (!snapshot.matches(current) || !mediaUris.add(current.mediaUri)) return null
-            identities += current
-        }
-        currentCoroutineContext().ensureActive()
-        return identities
     }
 }
 
@@ -163,6 +233,8 @@ internal fun PhotoMetadata.toDeletionSnapshot() = DeletionPhotoSnapshot(
     mimeType = mimeType,
     sizeBytes = sizeBytes,
     lastModifiedMillis = lastModifiedMillis,
+    width = width,
+    height = height,
 )
 
 private fun DeletionSelectionSnapshot.isStructurallyValid(): Boolean =
@@ -184,13 +256,22 @@ private fun DeletionPhotoSnapshot.matches(current: CurrentPhotoIdentity): Boolea
         documentId == current.documentId &&
         documentUri == current.documentUri &&
         displayName == current.displayName &&
-        mimeType == current.mimeType &&
+        mimeType.equals(current.mimeType, ignoreCase = true) &&
         knownSize == currentSize &&
         knownLastModified == currentLastModified &&
-        current.mediaUri.isNotBlank() &&
+        current.mediaUri.startsWith("content://media/") &&
         current.mediaStoreVolume.isNotBlank() &&
-        current.mediaStoreId >= 0L
+        current.mediaStoreId >= 0L &&
+        (expectedSourceSha256 == null ||
+            current.digestStatus == DigestRevalidationStatus.MATCHED)
 }
+
+private fun <K> MutableMap<K, Int>.increment(key: K) {
+    this[key] = (this[key] ?: 0) + 1
+}
+
+private fun <K, V> Map<K, V>.toImmutableMap(): Map<K, V> =
+    Collections.unmodifiableMap(LinkedHashMap(this))
 
 private const val CANCELLATION_CHECK_INTERVAL = 32
 

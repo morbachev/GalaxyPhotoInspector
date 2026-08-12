@@ -173,7 +173,12 @@ internal class PhotoCopyPipeline(
             }
             gateway.completeDestination(created)
             completed = true
-            results.succeeded(photo, safeName != photo.displayName)
+            results.succeeded(
+                photo = photo,
+                renamed = safeName != photo.displayName,
+                sourceSha256 = transfer.sha256,
+                destinationSha256 = destination.sha256,
+            )
         } catch (exception: CancellationException) {
             throw exception
         } catch (failure: CopyIoFailure) {
@@ -241,10 +246,21 @@ private class ResultAccumulator(private val plan: PhotoCopyPlan) {
     private var omittedIssues = 0
     private val issues = ArrayList<CopyIssue>()
     private val successfulSourcePhotos = ArrayList<CopyPhotoSnapshot>()
+    private val verifiedCopyReceipts = ArrayList<VerifiedCopyReceipt>()
 
-    fun succeeded(photo: CopyPhotoSnapshot, renamed: Boolean) {
+    fun succeeded(
+        photo: CopyPhotoSnapshot,
+        renamed: Boolean,
+        sourceSha256: String,
+        destinationSha256: String,
+    ) {
         succeeded++
         successfulSourcePhotos += photo
+        verifiedCopyReceipts += VerifiedCopyReceipt(
+            source = photo,
+            sourceSha256 = sourceSha256,
+            destinationSha256 = destinationSha256,
+        )
         if (renamed) collisionRenamed++
     }
 
@@ -287,6 +303,9 @@ private class ResultAccumulator(private val plan: PhotoCopyPlan) {
         omittedIssueCount = omittedIssues,
         successfulSourcePhotos = java.util.Collections.unmodifiableList(
             ArrayList(successfulSourcePhotos)
+        ),
+        verifiedCopyReceipts = java.util.Collections.unmodifiableList(
+            ArrayList(verifiedCopyReceipts)
         ),
     )
 

@@ -5,6 +5,7 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyProgress
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.MAX_DELETE_REQUEST_ITEMS
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionResolutionSummary
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.move.PhotoMovePlan
 import com.morbee.galaxyphotoinspector.data.move.PhotoMoveResult
@@ -28,6 +29,7 @@ data class GalleryUiState(
     val analysisResultOrigin: AnalysisResultOrigin? = null,
     val deletionPhase: DeletionPhase = DeletionPhase.IDLE,
     val preparedDeletion: PreparedPhotoDeletion? = null,
+    val deletionResolutionSummary: DeletionResolutionSummary? = null,
     val copyDestination: CopyDestinationAccess? = null,
     val copyPhase: CopyPhase = CopyPhase.IDLE,
     val pendingCopyPlan: PhotoCopyPlan? = null,
@@ -128,4 +130,5 @@ enum class DeletionOutcome {
     CANCELLED,
     FAILED,
     STALE_REANALYSIS_REQUIRED,
+    NO_SAFE_MEDIASTORE_ITEMS,
 }

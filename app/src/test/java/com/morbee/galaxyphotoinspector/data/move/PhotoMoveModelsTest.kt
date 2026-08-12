@@ -4,6 +4,7 @@ import com.morbee.galaxyphotoinspector.data.copy.CopyDestinationAccess
 import com.morbee.galaxyphotoinspector.data.copy.CopyPhotoSnapshot
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCategory
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
+import com.morbee.galaxyphotoinspector.data.copy.VerifiedCopyReceipt
 import com.morbee.galaxyphotoinspector.domain.model.PhotoMetadata
 import com.morbee.galaxyphotoinspector.domain.model.TreeReference
 import org.junit.Assert.assertEquals
@@ -41,6 +42,7 @@ class PhotoMoveModelsTest {
         val forged = result(plan, successfulIndexes = emptyList()).copy(
             succeeded = 1,
             successfulSourcePhotos = listOf(unselected),
+            verifiedCopyReceipts = listOf(receipt(unselected)),
         )
 
         assertNull(
@@ -63,6 +65,34 @@ class PhotoMoveModelsTest {
         assertNull(
             plan.deletionSelectionFor(success, 9L, plan.selectionGeneration + 1L)
         )
+    }
+
+    @Test
+    fun sourceAndDestinationDigestMismatchNeverCreatesDeletionSelection() {
+        val plan = plan(photo("a"))
+        val mismatched = result(plan, successfulIndexes = listOf(0)).copy(
+            verifiedCopyReceipts = listOf(
+                VerifiedCopyReceipt(
+                    source = plan.copyPlan.photos.single(),
+                    sourceSha256 = "a".repeat(64),
+                    destinationSha256 = "b".repeat(64),
+                )
+            )
+        )
+
+        assertNull(plan.deletionSelectionFor(mismatched, 9L, plan.selectionGeneration))
+    }
+
+    @Test
+    fun eightOfTenVerifiedCopiesProduceOnlyEightDigestBoundCandidates() {
+        val photos = Array(10) { index -> photo(index.toString()) }
+        val plan = plan(*photos)
+        val result = result(plan, successfulIndexes = (0 until 8).toList(), failed = 2)
+
+        val deletion = plan.deletionSelectionFor(result, 9L, plan.selectionGeneration)
+
+        assertEquals(8, deletion?.photos?.size)
+        assertTrue(deletion?.photos.orEmpty().all { it.expectedSourceSha256 == "a".repeat(64) })
     }
 
     @Test
@@ -109,8 +139,17 @@ class PhotoMoveModelsTest {
         issues = emptyList(),
         omittedIssueCount = 0,
         successfulSourcePhotos = successfulIndexes.map(plan.copyPlan.photos::get),
+        verifiedCopyReceipts = successfulIndexes.map { index ->
+            receipt(plan.copyPlan.photos[index])
+        },
     )
 }
+
+private fun receipt(photo: CopyPhotoSnapshot) = VerifiedCopyReceipt(
+    source = photo,
+    sourceSha256 = "a".repeat(64),
+    destinationSha256 = "a".repeat(64),
+)
 
 private fun photo(id: String) = PhotoMetadata(
     documentId = id,

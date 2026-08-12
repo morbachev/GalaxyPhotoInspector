@@ -25,7 +25,7 @@ class PhotoDeletionCoordinatorInstrumentedTest {
     fun unsupportedSyntheticDocumentUriRejectsWholeRequestWithoutFallbackDeletion() = runBlocking {
         val result = PhotoDeletionCoordinator(context).prepare(selection(photo("unsupported")))
 
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
+        assertTrue(result is DeletionPreparationResult.NoResolvableItems)
     }
 
     @Test

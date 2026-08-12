@@ -284,7 +284,12 @@ class GalleryViewModelTest {
         viewModel.togglePhotoSelection(selected)
         val transaction = requireNotNull(viewModel.beginDeletion())
         val target = currentIdentity(transaction)
-        val prepared = PreparedPhotoDeletion(transaction, listOf(target))
+        val prepared = PreparedPhotoDeletion(
+            transaction,
+            transaction,
+            listOf(target),
+            resolvedSummary(transaction.photos.size),
+        )
         assertTrue(viewModel.acceptPreparedDeletion(prepared))
         assertTrue(viewModel.beginFinalDeletionValidation(prepared))
         val mismatched = DeletionSelectionSnapshot(
@@ -310,7 +315,12 @@ class GalleryViewModelTest {
         viewModel.togglePhotoSelection(selected)
         val transaction = requireNotNull(viewModel.beginDeletion())
         val target = currentIdentity(transaction)
-        val prepared = PreparedPhotoDeletion(transaction, listOf(target))
+        val prepared = PreparedPhotoDeletion(
+            transaction,
+            transaction,
+            listOf(target),
+            resolvedSummary(transaction.photos.size),
+        )
         assertTrue(viewModel.acceptPreparedDeletion(prepared))
         assertTrue(viewModel.beginFinalDeletionValidation(prepared))
         assertNotNull(
@@ -665,6 +675,7 @@ class GalleryViewModelTest {
                     issues = emptyList(),
                     omittedIssueCount = 0,
                     successfulSourcePhotos = listOf(plan.photos.first()),
+                    verifiedCopyReceipts = listOf(copyReceipt(plan.photos.first())),
                 )
             },
             deletionPreparer = PhotoDeletionPreparer { selection ->
@@ -1047,6 +1058,7 @@ private fun successfulCopyResult(plan: PhotoCopyPlan) = PhotoCopyResult(
     issues = emptyList(),
     omittedIssueCount = 0,
     successfulSourcePhotos = plan.photos,
+    verifiedCopyReceipts = plan.photos.map(::copyReceipt),
 )
 
 private fun successfulDeletionPreparer() = PhotoDeletionPreparer { selection ->
@@ -1056,6 +1068,7 @@ private fun successfulDeletionPreparer() = PhotoDeletionPreparer { selection ->
 private fun preparedDeletionResult(selection: DeletionSelectionSnapshot) =
     DeletionPreparationResult.Ready(
         PreparedPhotoDeletion(
+            selection,
             selection,
             selection.photos.mapIndexed { index, photo ->
                 CurrentPhotoIdentity(
@@ -1070,7 +1083,29 @@ private fun preparedDeletionResult(selection: DeletionSelectionSnapshot) =
                     mediaStoreId = index + 1L,
                 )
             },
+            resolvedSummary(selection.photos.size),
         )
+    )
+
+private fun copyReceipt(photo: com.morbee.galaxyphotoinspector.data.copy.CopyPhotoSnapshot) =
+    com.morbee.galaxyphotoinspector.data.copy.VerifiedCopyReceipt(
+        source = photo,
+        sourceSha256 = "a".repeat(64),
+        destinationSha256 = "a".repeat(64),
+    )
+
+private fun resolvedSummary(count: Int) =
+    com.morbee.galaxyphotoinspector.data.deletion.DeletionResolutionSummary(
+        selectedCount = count,
+        resolvedCount = count,
+        unresolvedByStatus = emptyMap(),
+        strategyCounts = mapOf(
+            com.morbee.galaxyphotoinspector.data.deletion.MediaStoreResolutionStrategy
+                .DIRECT_DOCUMENT_CONVERSION to count
+        ),
+        digestMatchedCount = 0,
+        candidateVolumes = setOf("external_primary"),
+        matchingKeys = emptySet(),
     )
 
 private val ACCESS = FolderAccess(TREE, canWrite = false, documentId = "primary:DCIM")

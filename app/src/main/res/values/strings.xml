@@ -98,6 +98,11 @@
     <string name="no_automatic_changes_notice">写真の自動削除・自動コピーは行いません。コピーは明示選択した作業用フォルダへ新規ファイルとして作成し、原本の上書き・移動・変更は行いません。</string>
     <string name="delete_confirmation_title">選択した写真を削除しますか？</string>
     <string name="delete_confirmation_count">削除対象: %1$,d件</string>
+    <string name="delete_resolution_count">選択 %1$,d件中、OS安全削除対象 %2$,d件・未解決 %3$,d件</string>
+    <string name="delete_unresolved_retained">未解決の写真はOS確認にも含めず、原本を残します。</string>
+    <string name="delete_resolution_volume">MediaStore volume: %1$s</string>
+    <string name="delete_resolution_strategy">URI解決方式: %1$s</string>
+    <string name="delete_digest_revalidated">source SHA-256再照合済み: %1$,d件</string>
     <string name="delete_target_list">選択時に固定した削除対象一覧</string>
     <string name="delete_confirmation_warning">「OSの削除確認へ」を押した後、全項目を現在の実体ともう一度照合します。全件一致した場合だけAndroid OS標準の削除確認画面を表示し、OS画面で許可するまで写真は削除されません。</string>
     <string name="open_os_delete_confirmation">OSの削除確認へ</string>
@@ -107,6 +112,8 @@
     <string name="delete_cancelled">Android OSの削除確認がキャンセルされました。アプリから写真は変更していません。</string>
     <string name="delete_request_failed">Android OSの削除確認を開始できませんでした。アプリから写真は変更していません。</string>
     <string name="delete_stale_reanalysis_required">写真情報が変更されたか現在の実体を安全に再確認できないため、削除要求を作成しませんでした。「更新」で再解析し、写真を選び直してください。</string>
+    <string name="delete_no_safe_mediastore_items">選択項目をOS安全削除用のMediaStore項目へ一意に対応付けできませんでした。写真は変更していません。NOT_FOUND・AMBIGUOUS・PROVIDER_ERROR等の内訳を確認し、必要なら更新してください。</string>
+    <string name="delete_resolution_diagnostic">選択 %1$,d / 解決 %2$,d / 未解決 %3$,d\n%4$s</string>
     <string name="cached_result_delete_disabled">これは保存済み解析結果です。古い情報からの削除・コピーを防ぐため、変更操作は無効です。「更新」で現在の写真を再解析してください。</string>
     <string name="delete_selection_limit">安全のため、1回の削除確認で選択できる上限は2,000件です。</string>
     <string name="selection_capacity_limit">1回に保持できる選択は10,000件までです。</string>
@@ -331,6 +338,9 @@
     <string name="move_failed_title">移動を安全に完了できませんでした</string>
     <string name="move_failed_message">原本削除は要求していません。検証済みコピーがある場合だけコピー先に残る可能性があります。</string>
     <string name="move_delete_candidate_count">OS確認へ進めた原本</string>
+    <string name="move_retained_source_count">原本を保持したコピー成功項目</string>
+    <string name="move_partially_completed_title">一部の原本を保持しました</string>
+    <string name="move_partially_completed_message">安全にMediaStore項目へ解決でき、OSで確認された原本だけを削除しました。未解決の項目はコピー済みですが原本を保持しています。</string>
     <string name="move_copy_in_progress">移動用コピーを作成・検証中</string>
     <string name="move_copy_cancelling">移動用コピーをキャンセルしています</string>
     <string name="cancel_move">移動をキャンセル</string>

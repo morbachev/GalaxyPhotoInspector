@@ -100,6 +100,13 @@ data class DestinationVerification(
     val sha256: String,
 )
 
+/** Cryptographic receipt binding the copied source bytes to the verified destination bytes. */
+data class VerifiedCopyReceipt(
+    val source: CopyPhotoSnapshot,
+    val sourceSha256: String,
+    val destinationSha256: String,
+)
+
 enum class CopyIssueKind {
     SOURCE_DESTINATION_RELATION_UNSAFE,
     SOURCE_CHANGED,
@@ -140,6 +147,8 @@ data class PhotoCopyResult(
     val omittedIssueCount: Int,
     /** Exact immutable source snapshots whose destination copies passed size and SHA-256 checks. */
     val successfulSourcePhotos: List<CopyPhotoSnapshot> = emptyList(),
+    /** Required by Move before a copied source may become an OS deletion candidate. */
+    val verifiedCopyReceipts: List<VerifiedCopyReceipt> = emptyList(),
 )
 
 fun interface PhotoCopyExecutor {

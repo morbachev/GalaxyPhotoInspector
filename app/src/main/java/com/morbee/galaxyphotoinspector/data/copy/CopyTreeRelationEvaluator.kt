@@ -41,7 +41,13 @@ internal class CopyTreeRelationEvaluator(
                 ChildDocumentRelation.NO -> when (childQuery.isChild(destination, source)) {
                     ChildDocumentRelation.YES ->
                         CopyTreeRelation.DESTINATION_CONTAINS_SOURCE
-                    ChildDocumentRelation.NO -> CopyTreeRelation.DISJOINT
+                    // A provider false alone is not sufficient evidence. Require exact,
+                    // segment-aware ExternalStorageProvider document IDs to also prove that
+                    // neither tree contains the other.
+                    ChildDocumentRelation.NO -> exactDocumentIdRelation(
+                        source.documentId,
+                        destination.documentId,
+                    )
                     ChildDocumentRelation.UNKNOWN -> CopyTreeRelation.UNKNOWN
                 }
             }
@@ -49,6 +55,33 @@ internal class CopyTreeRelationEvaluator(
             CopyTreeRelation.UNKNOWN
         }
     }
+}
+
+private fun exactDocumentIdRelation(source: String, destination: String): CopyTreeRelation {
+    val sourceParts = source.documentIdParts() ?: return CopyTreeRelation.UNKNOWN
+    val destinationParts = destination.documentIdParts() ?: return CopyTreeRelation.UNKNOWN
+    if (sourceParts.first != destinationParts.first) return CopyTreeRelation.DISJOINT
+    val sourcePath = sourceParts.second
+    val destinationPath = destinationParts.second
+    return when {
+        sourcePath == destinationPath -> CopyTreeRelation.SAME
+        destinationPath.startsWith("$sourcePath/") ->
+            CopyTreeRelation.SOURCE_CONTAINS_DESTINATION
+        sourcePath.startsWith("$destinationPath/") ->
+            CopyTreeRelation.DESTINATION_CONTAINS_SOURCE
+        else -> CopyTreeRelation.DISJOINT
+    }
+}
+
+private fun String.documentIdParts(): Pair<String, String>? {
+    val separator = indexOf(':')
+    if (separator <= 0) return null
+    val volume = substring(0, separator)
+    val path = substring(separator + 1).trim('/')
+    if (path.isEmpty() || path.split('/').any { it.isEmpty() || it == "." || it == ".." }) {
+        return null
+    }
+    return volume to path
 }
 
 private fun String.exactVolumeId(): String? {

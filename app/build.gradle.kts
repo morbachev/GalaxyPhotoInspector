@@ -298,6 +298,8 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         }
 
         val deletionFile = "src/main/java/com/morbee/galaxyphotoinspector/data/deletion/PhotoDeletionCoordinator.kt"
+        val deleteUriResolverFile =
+            "src/main/java/com/morbee/galaxyphotoinspector/data/deletion/AndroidMediaStoreDeleteUriResolver.kt"
         val diagnosticFile =
             "src/main/java/com/morbee/galaxyphotoinspector/data/metadata/AndroidDiagnosticEvidenceSource.kt"
         val mediaStoreUsages = sourceFiles.flatMap { file ->
@@ -309,6 +311,8 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
         }
         val unexpectedMediaStoreUsages = mediaStoreUsages.filterNot { usage ->
             (usage.path == deletionFile && usage.member in DELETION_MEDIA_STORE_MEMBERS) ||
+                (usage.path == deleteUriResolverFile &&
+                    usage.member in DELETE_URI_RESOLVER_MEDIA_STORE_MEMBERS) ||
                 (usage.path == diagnosticFile && usage.member in DIAGNOSTIC_MEDIA_STORE_MEMBERS)
         }
         check(unexpectedMediaStoreUsages.isEmpty()) {
@@ -381,7 +385,15 @@ abstract class VerifyPhotoSafetySourcesTask : DefaultTask() {
             """openDescriptor\s*\([\s\S]{0,200}?\"w\"\s*\)"""
         )
         private val DELETION_MEDIA_STORE_MEMBERS =
-            setOf("getMediaUri", "createDeleteRequest", "AUTHORITY")
+            setOf("createDeleteRequest", "AUTHORITY")
+        private val DELETE_URI_RESOLVER_MEDIA_STORE_MEMBERS =
+            setOf(
+                "getMediaUri",
+                "AUTHORITY",
+                "Images",
+                "MediaColumns",
+                "VOLUME_EXTERNAL_PRIMARY",
+            )
         private val DIAGNOSTIC_MEDIA_STORE_MEMBERS =
             setOf("getMediaUri", "MediaColumns", "AUTHORITY")
     }
@@ -447,8 +459,8 @@ android {
         applicationId = "com.morbee.galaxyphotoinspector"
         minSdk = 36
         targetSdk = 37
-        versionCode = 13
-        versionName = "2.2"
+        versionCode = 14
+        versionName = "2.2.1"
 
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         resValue("string", "git_commit_sha", gitCommitSha)

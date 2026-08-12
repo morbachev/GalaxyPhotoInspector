@@ -15,6 +15,7 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.copy.newPhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionRequestAuthorization
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionResolutionSummary
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionSelectionSnapshot
 import com.morbee.galaxyphotoinspector.data.deletion.FinalizedPhotoDeletion
 import com.morbee.galaxyphotoinspector.domain.analysis.FolderAnalysisEngine
@@ -23,6 +24,7 @@ import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionPreparer
 import com.morbee.galaxyphotoinspector.data.deletion.toDeletionSnapshot
 import com.morbee.galaxyphotoinspector.data.move.PhotoMoveOutcome
+import com.morbee.galaxyphotoinspector.data.move.PhotoMoveEligibilityVerifier
 import com.morbee.galaxyphotoinspector.data.move.PhotoMovePlan
 import com.morbee.galaxyphotoinspector.data.move.PhotoMoveResult
 import com.morbee.galaxyphotoinspector.data.move.deletionSelectionFor
@@ -52,6 +54,8 @@ class GalleryViewModel(
     private val copyTreeRelationValidator: CopyTreeRelationValidator,
     private val photoDeletionPreparer: PhotoDeletionPreparer,
     private val currentDevice: DeviceIdentity,
+    private val photoMoveEligibilityVerifier: PhotoMoveEligibilityVerifier =
+        PhotoMoveEligibilityVerifier { _, _ -> true },
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
@@ -272,9 +276,9 @@ class GalleryViewModel(
         val active = activeDeletion
         val isCurrent = active != null &&
             _uiState.value.deletionPhase == DeletionPhase.PREPARING &&
-            active.selection == prepared.selection &&
+            active.selection == prepared.originalSelection &&
             prepared.verifiedTargets.size == prepared.selection.photos.size &&
-            selectionGeneration == prepared.selection.selectionGeneration
+            selectionGeneration == prepared.originalSelection.selectionGeneration
         if (!isCurrent) {
             if (activeMove?.copyResult != null) {
                 finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
@@ -288,6 +292,7 @@ class GalleryViewModel(
             it.copy(
                 deletionPhase = DeletionPhase.AWAITING_APP_CONFIRMATION,
                 preparedDeletion = prepared,
+                deletionResolutionSummary = prepared.resolutionSummary,
                 movePhase = if (activeMove != null) {
                     MovePhase.AWAITING_APP_CONFIRMATION
                 } else {
@@ -302,8 +307,8 @@ class GalleryViewModel(
         val active = activeDeletion
         val isCurrent = active?.prepared === prepared &&
             _uiState.value.deletionPhase == DeletionPhase.AWAITING_APP_CONFIRMATION &&
-            active.selection == prepared.selection &&
-            selectionGeneration == prepared.selection.selectionGeneration
+            active.selection == prepared.originalSelection &&
+            selectionGeneration == prepared.originalSelection.selectionGeneration
         if (!isCurrent) {
             if (activeMove?.copyResult != null) {
                 finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
@@ -334,7 +339,7 @@ class GalleryViewModel(
         val prepared = active?.prepared
         val isCurrent = prepared != null &&
             _uiState.value.deletionPhase == DeletionPhase.FINAL_VALIDATION &&
-            active.selection == finalized.selection &&
+            active.selection == prepared.originalSelection &&
             prepared.selection == finalized.selection &&
             finalized.verifiedTargets.size == finalized.selection.photos.size &&
             selectionGeneration == finalized.selection.selectionGeneration
@@ -396,6 +401,21 @@ class GalleryViewModel(
         }
     }
 
+    fun onNoResolvableDeletionItems(summary: DeletionResolutionSummary) {
+        if (activeMove?.copyResult != null) {
+            finishMoveWithoutDeletion(
+                outcome = DeletionOutcome.NO_SAFE_MEDIASTORE_ITEMS,
+                clearSelection = false,
+            )
+        } else {
+            discardDeletionSession(
+                outcome = DeletionOutcome.NO_SAFE_MEDIASTORE_ITEMS,
+                clearSelection = false,
+            )
+        }
+        _uiState.update { it.copy(deletionResolutionSummary = summary) }
+    }
+
     fun onDeleteRequestFailed() {
         if (activeMove?.copyResult != null) {
             finishMoveWithoutDeletion(DeletionOutcome.FAILED, clearSelection = false)
@@ -420,6 +440,7 @@ class GalleryViewModel(
             return
         }
         val completedMove = activeMove?.copyResult
+        val deletedCandidateCount = active.finalized.selection.photos.size
         discardDeletionSession(DeletionOutcome.COMPLETED, clearSelection = true)
         if (completedMove != null) {
             activeMove = null
@@ -429,8 +450,12 @@ class GalleryViewModel(
                     pendingMovePlan = null,
                     moveResult = PhotoMoveResult(
                         copyResult = completedMove,
-                        outcome = PhotoMoveOutcome.COMPLETED,
-                        deletionCandidateCount = completedMove.successfulSourcePhotos.size,
+                        outcome = if (deletedCandidateCount == completedMove.succeeded) {
+                            PhotoMoveOutcome.COMPLETED
+                        } else {
+                            PhotoMoveOutcome.PARTIALLY_COMPLETED
+                        },
+                        deletionCandidateCount = deletedCandidateCount,
                     ),
                     moveError = null,
                 )
@@ -629,6 +654,23 @@ class GalleryViewModel(
         }
         copyJob = viewModelScope.launch {
             try {
+                val currentPhotos = _uiState.value.snapshot?.inspection?.photos
+                    ?.associateBy(PhotoMetadata::documentId)
+                    ?: run {
+                        failMoveBeforeDeletion(plan)
+                        return@launch
+                    }
+                val eligible = plan.copyPlan.photos.all { snapshot ->
+                    val photo = currentPhotos[snapshot.documentId] ?: return@all false
+                    photoMoveEligibilityVerifier.isCurrentlyEligible(
+                        photo,
+                        plan.copyPlan.category,
+                    )
+                }
+                if (!eligible) {
+                    failMoveBeforeDeletion(plan)
+                    return@launch
+                }
                 val result = photoCopyExecutor.execute(plan.copyPlan) { progress ->
                     if (activeMove?.plan === plan) {
                         _uiState.update { current -> current.copy(copyProgress = progress) }
@@ -1126,6 +1168,8 @@ class GalleryViewModel(
             }
             com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
                 .StaleOrUnverifiable -> onDeletionStaleOrUnverifiable()
+            is com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
+                .NoResolvableItems -> onNoResolvableDeletionItems(preparation.summary)
         }
     }
 
@@ -1152,6 +1196,7 @@ class GalleryViewModel(
                 copyCancellationRequested = false,
                 deletionPhase = DeletionPhase.IDLE,
                 preparedDeletion = null,
+                deletionResolutionSummary = null,
                 moveResult = PhotoMoveResult(
                     copyResult = result,
                     outcome = outcome,
@@ -1187,7 +1232,7 @@ class GalleryViewModel(
                 moveResult = PhotoMoveResult(
                     copyResult = result,
                     outcome = PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED,
-                    deletionCandidateCount = result.successfulSourcePhotos.size,
+                    deletionCandidateCount = 0,
                 ),
                 moveError = null,
             )
@@ -1256,6 +1301,8 @@ class GalleryViewModel(
         private val copyTreeRelationValidator: CopyTreeRelationValidator,
         private val photoDeletionPreparer: PhotoDeletionPreparer,
         private val currentDevice: DeviceIdentity,
+        private val photoMoveEligibilityVerifier: PhotoMoveEligibilityVerifier =
+            PhotoMoveEligibilityVerifier { _, _ -> true },
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1270,6 +1317,7 @@ class GalleryViewModel(
                 copyTreeRelationValidator,
                 photoDeletionPreparer,
                 currentDevice,
+                photoMoveEligibilityVerifier,
             ) as T
         }
     }

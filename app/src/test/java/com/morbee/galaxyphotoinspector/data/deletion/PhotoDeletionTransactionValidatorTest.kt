@@ -9,12 +9,7 @@ class PhotoDeletionTransactionValidatorTest {
     @Test
     fun selectionSnapshotDefensivelyCopiesAndCannotBeMutated() {
         val mutablePhotos = mutableListOf(photo("selected"))
-        val snapshot = DeletionSelectionSnapshot(
-            token = 1L,
-            selectionGeneration = 1L,
-            selectedTreeUri = "content://com.android.externalstorage.documents/tree/primary%3ADCIM",
-            photos = mutablePhotos,
-        )
+        val snapshot = selection(*mutablePhotos.toTypedArray())
         mutablePhotos.clear()
 
         val mutationFailure = runCatching {
@@ -27,121 +22,132 @@ class PhotoDeletionTransactionValidatorTest {
     }
 
     @Test
-    fun missingCurrentFileRejectsWholeRequest() = runTest {
-        val source = FakeCurrentPhotoSource()
-        val result = validator(source).prepare(selection(photo("missing")))
+    fun threeResolvedItemsCreateExactThreeItemSubset() = runTest {
+        val photos = arrayOf(photo("a"), photo("b"), photo("c"))
+        val resolver = FakeResolver().apply { photos.forEach(::resolve) }
 
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
-        assertEquals(1, source.requested.size)
+        val result = validator(resolver).prepare(selection(*photos))
+            as DeletionPreparationResult.Ready
+
+        assertEquals(3, result.prepared.resolvedCount)
+        assertEquals(photos.map { it.documentId }, result.prepared.photos.map { it.documentId })
     }
 
     @Test
-    fun replacedFileAtSameUriAndPathRejectsWholeRequest() = runTest {
-        val snapshot = photo("replaced")
-        val source = FakeCurrentPhotoSource(
-            snapshot.documentUri to current(snapshot).copy(
-                displayName = "different.jpg",
-                mimeType = "image/png",
-            )
-        )
-
-        val result = validator(source).prepare(selection(snapshot))
-
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
-    }
-
-    @Test
-    fun changedSizeRejectsWholeRequest() = runTest {
-        val snapshot = photo("size")
-        val source = FakeCurrentPhotoSource(
-            snapshot.documentUri to current(snapshot).copy(sizeBytes = snapshot.sizeBytes!! + 1L)
-        )
-
-        val result = validator(source).prepare(selection(snapshot))
-
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
-    }
-
-    @Test
-    fun changedLastModifiedRejectsWholeRequest() = runTest {
-        val snapshot = photo("modified")
-        val source = FakeCurrentPhotoSource(
-            snapshot.documentUri to current(snapshot).copy(
-                lastModifiedMillis = snapshot.lastModifiedMillis!! + 1L
-            )
-        )
-
-        val result = validator(source).prepare(selection(snapshot))
-
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
-    }
-
-    @Test
-    fun anyMismatchRejectsBatchInsteadOfPartiallyDeleting() = runTest {
+    fun oneUnresolvedItemIsExcludedBeforeAppConfirmation() = runTest {
         val first = photo("first")
         val second = photo("second")
-        val source = FakeCurrentPhotoSource(
-            first.documentUri to current(first),
-            second.documentUri to current(second).copy(sizeBytes = 999L),
-        )
+        val third = photo("third")
+        val resolver = FakeResolver().apply {
+            resolve(first)
+            unresolved(second, MediaStoreResolutionStatus.NOT_FOUND)
+            resolve(third)
+        }
 
-        val result = validator(source).prepare(selection(first, second))
+        val result = validator(resolver).prepare(selection(first, second, third))
+            as DeletionPreparationResult.Ready
 
-        assertTrue(result is DeletionPreparationResult.StaleOrUnverifiable)
+        assertEquals(3, result.prepared.selectedCount)
+        assertEquals(2, result.prepared.resolvedCount)
+        assertEquals(listOf("first", "third"), result.prepared.photos.map { it.documentId })
+        assertEquals(1, result.prepared.resolutionSummary.unresolvedByStatus[
+            MediaStoreResolutionStatus.NOT_FOUND
+        ])
+    }
+
+    @Test
+    fun noResolvedItemsReturnsDiagnosticAndNoPreparedRequest() = runTest {
+        val snapshot = photo("missing")
+        val resolver = FakeResolver().apply {
+            unresolved(snapshot, MediaStoreResolutionStatus.NOT_FOUND)
+        }
+
+        val result = validator(resolver).prepare(selection(snapshot))
+
+        assertTrue(result is DeletionPreparationResult.NoResolvableItems)
     }
 
     @Test
     fun finalValidationDetectsChangeAfterAppConfirmation() = runTest {
-        val snapshot = photo("changed-after-prepare")
-        val source = FakeCurrentPhotoSource(snapshot.documentUri to current(snapshot))
-        val prepared = (validator(source).prepare(selection(snapshot)) as
+        val snapshot = photo("changed")
+        val resolver = FakeResolver().apply { resolve(snapshot) }
+        val validator = validator(resolver)
+        val prepared = (validator.prepare(selection(snapshot)) as
             DeletionPreparationResult.Ready).prepared
-        source.values[snapshot.documentUri] = current(snapshot).copy(
-            lastModifiedMillis = snapshot.lastModifiedMillis!! + 5L
-        )
+        resolver.unresolved(snapshot, MediaStoreResolutionStatus.STALE_METADATA)
 
-        val result = validator(source).finalize(prepared)
+        val result = validator.finalize(prepared)
 
         assertTrue(result is DeletionFinalizationResult.StaleOrUnverifiable)
     }
 
     @Test
-    fun unselectedPhotoIsNeverIncludedInValidatedUriSet() = runTest {
+    fun changedMediaStoreGenerationAfterPrepareFailsFinalIdentityComparison() = runTest {
+        val snapshot = photo("generation")
+        val resolver = FakeResolver().apply { resolve(snapshot, generation = 1L) }
+        val validator = validator(resolver)
+        val prepared = (validator.prepare(selection(snapshot)) as
+            DeletionPreparationResult.Ready).prepared
+        resolver.resolve(snapshot, generation = 2L)
+
+        assertTrue(
+            validator.finalize(prepared) is DeletionFinalizationResult.StaleOrUnverifiable
+        )
+    }
+
+    @Test
+    fun unselectedPhotoIsNeverResolvedOrIncluded() = runTest {
         val selected = photo("selected")
         val unselected = photo("unselected")
-        val source = FakeCurrentPhotoSource(
-            selected.documentUri to current(selected),
-            unselected.documentUri to current(unselected),
-        )
+        val resolver = FakeResolver().apply { resolve(selected); resolve(unselected) }
 
-        val result = validator(source).prepare(selection(selected))
+        val result = validator(resolver).prepare(selection(selected))
             as DeletionPreparationResult.Ready
 
-        assertEquals(listOf(selected.documentUri), source.requested)
-        assertEquals(
-            listOf("content://media/external/images/media/1"),
-            result.prepared.verifiedTargets.map(CurrentPhotoIdentity::mediaUri),
+        assertEquals(listOf(selected.documentUri), resolver.requested)
+        assertEquals(1, result.prepared.verifiedTargets.size)
+    }
+
+    private fun validator(resolver: FakeResolver) = PhotoDeletionTransactionValidator(resolver)
+}
+
+private class FakeResolver : MediaStoreDeleteUriResolver {
+    val values = mutableMapOf<String, MediaStoreDeleteUriResolution>()
+    val requested = mutableListOf<String>()
+
+    fun resolve(photo: DeletionPhotoSnapshot, generation: Long = 1L) {
+        val identity = current(photo).copy(mediaStoreGenerationModified = generation)
+        values[photo.documentUri] = MediaStoreDeleteUriResolution.Resolved(
+            identity,
+            diagnostic(MediaStoreResolutionStatus.RESOLVED),
         )
     }
 
-    private fun validator(source: FakeCurrentPhotoSource) =
-        PhotoDeletionTransactionValidator(source)
-}
+    fun unresolved(photo: DeletionPhotoSnapshot, status: MediaStoreResolutionStatus) {
+        values[photo.documentUri] = MediaStoreDeleteUriResolution.Unresolved(diagnostic(status))
+    }
 
-private class FakeCurrentPhotoSource(
-    vararg entries: Pair<String, CurrentPhotoIdentity>,
-) : CurrentPhotoIdentitySource {
-    val values = entries.toMap().toMutableMap()
-    val requested = mutableListOf<String>()
-
-    override suspend fun readCurrent(
+    override suspend fun resolve(
         selectedTreeUri: String,
         snapshot: DeletionPhotoSnapshot,
-    ): CurrentPhotoIdentity? {
+    ): MediaStoreDeleteUriResolution {
         requested += snapshot.documentUri
-        return values[snapshot.documentUri]
+        return values[snapshot.documentUri] ?: MediaStoreDeleteUriResolution.Unresolved(
+            diagnostic(MediaStoreResolutionStatus.NOT_FOUND)
+        )
     }
 }
+
+private fun diagnostic(status: MediaStoreResolutionStatus) = MediaStoreResolutionDiagnostic(
+    status = status,
+    strategy = if (status == MediaStoreResolutionStatus.RESOLVED) {
+        MediaStoreResolutionStrategy.DIRECT_DOCUMENT_CONVERSION
+    } else MediaStoreResolutionStrategy.NONE,
+    matchedRowCount = if (status == MediaStoreResolutionStatus.RESOLVED) 1 else 0,
+    candidateVolume = "external_primary",
+    matchingKeys = emptySet(),
+    digestStatus = DigestRevalidationStatus.NOT_REQUIRED,
+)
 
 private fun selection(vararg photos: DeletionPhotoSnapshot) = DeletionSelectionSnapshot(
     token = 1L,
@@ -151,9 +157,8 @@ private fun selection(vararg photos: DeletionPhotoSnapshot) = DeletionSelectionS
 )
 
 private fun photo(id: String) = DeletionPhotoSnapshot(
-    documentId = "primary:DCIM/$id.jpg",
-    documentUri = "content://com.android.externalstorage.documents/tree/primary%3ADCIM/" +
-        "document/primary%3ADCIM%2F$id.jpg",
+    documentId = id,
+    documentUri = "content://source/document/$id",
     displayName = "$id.jpg",
     relativePath = "Camera/$id.jpg",
     mimeType = "image/jpeg",
@@ -168,7 +173,8 @@ private fun current(snapshot: DeletionPhotoSnapshot) = CurrentPhotoIdentity(
     mimeType = snapshot.mimeType,
     sizeBytes = snapshot.sizeBytes,
     lastModifiedMillis = snapshot.lastModifiedMillis,
-    mediaUri = "content://media/external/images/media/1",
-    mediaStoreVolume = "external",
-    mediaStoreId = 1L,
+    mediaUri = "content://media/external_primary/images/media/${snapshot.documentId.hashCode()}",
+    mediaStoreVolume = "external_primary",
+    mediaStoreId = kotlin.math.abs(snapshot.documentId.hashCode().toLong()),
+    mediaStoreModifiedSeconds = 1_700_000_000L,
 )

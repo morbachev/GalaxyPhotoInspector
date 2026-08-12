@@ -79,6 +79,7 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyPlan
 import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionFinalizationResult
 import com.morbee.galaxyphotoinspector.data.deletion.DeletionPreparationResult
+import com.morbee.galaxyphotoinspector.data.deletion.DeletionResolutionSummary
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.deletion.PreparedPhotoDeletion
 import com.morbee.galaxyphotoinspector.data.move.PhotoMoveOutcome
@@ -197,6 +198,10 @@ fun GalleryRoute(
 
                             DeletionPreparationResult.StaleOrUnverifiable -> {
                                 viewModel.onDeletionStaleOrUnverifiable()
+                            }
+
+                            is DeletionPreparationResult.NoResolvableItems -> {
+                                viewModel.onNoResolvableDeletionItems(result.summary)
                             }
                         }
                     } catch (exception: CancellationException) {
@@ -571,6 +576,11 @@ fun GalleryScreen(
             }
             uiState.deletionOutcome?.let { outcome ->
                 DeletionOutcomeBanner(outcome)
+            }
+            if (uiState.deletionOutcome == DeletionOutcome.NO_SAFE_MEDIASTORE_ITEMS) {
+                uiState.deletionResolutionSummary?.let { summary ->
+                    DeletionResolutionBanner(summary)
+                }
             }
             uiState.copyError?.let { error ->
                 SafetyNotice(error.displayName())
@@ -2534,7 +2544,50 @@ private fun DeleteConfirmationDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.delete_confirmation_count, prepared.selectedCount))
+                Text(
+                    stringResource(
+                        R.string.delete_resolution_count,
+                        prepared.selectedCount,
+                        prepared.resolvedCount,
+                        prepared.unresolvedCount,
+                    )
+                )
+                if (prepared.unresolvedCount > 0) {
+                    Text(
+                        stringResource(R.string.delete_unresolved_retained),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    prepared.resolutionSummary.unresolvedByStatus.forEach { (status, count) ->
+                        Text("${status.name}: $count", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (prepared.resolutionSummary.candidateVolumes.isNotEmpty()) {
+                    Text(
+                        stringResource(
+                            R.string.delete_resolution_volume,
+                            prepared.resolutionSummary.candidateVolumes.joinToString(),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    stringResource(
+                        R.string.delete_resolution_strategy,
+                        prepared.resolutionSummary.strategyCounts.entries.joinToString { entry ->
+                            "${entry.key.name}:${entry.value}"
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (prepared.resolutionSummary.digestMatchedCount > 0) {
+                    Text(
+                        stringResource(
+                            R.string.delete_digest_revalidated,
+                            prepared.resolutionSummary.digestMatchedCount,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 Text(stringResource(R.string.delete_target_list))
                 LazyColumn(
                     modifier = Modifier
@@ -2744,6 +2797,7 @@ private fun MoveResultDialog(
     val copy = result.copyResult
     val title = when (result.outcome) {
         PhotoMoveOutcome.COMPLETED -> R.string.move_completed_title
+        PhotoMoveOutcome.PARTIALLY_COMPLETED -> R.string.move_partially_completed_title
         PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED ->
             R.string.move_originals_retained_title
         PhotoMoveOutcome.COPY_CANCELLED -> R.string.move_cancelled_title
@@ -2751,6 +2805,7 @@ private fun MoveResultDialog(
     }
     val explanation = when (result.outcome) {
         PhotoMoveOutcome.COMPLETED -> R.string.move_completed_message
+        PhotoMoveOutcome.PARTIALLY_COMPLETED -> R.string.move_partially_completed_message
         PhotoMoveOutcome.COPIES_CREATED_ORIGINALS_RETAINED ->
             R.string.move_originals_retained_message
         PhotoMoveOutcome.COPY_CANCELLED -> R.string.move_cancelled_message
@@ -2773,6 +2828,10 @@ private fun MoveResultDialog(
                 MetadataLine(
                     stringResource(R.string.move_delete_candidate_count),
                     result.deletionCandidateCount.toString(),
+                )
+                MetadataLine(
+                    stringResource(R.string.move_retained_source_count),
+                    result.retainedSourceCount.toString(),
                 )
                 if (copy.issues.isNotEmpty()) {
                     HorizontalDivider()
@@ -2805,8 +2864,26 @@ private fun DeletionOutcomeBanner(outcome: DeletionOutcome) {
         DeletionOutcome.FAILED -> stringResource(R.string.delete_request_failed)
         DeletionOutcome.STALE_REANALYSIS_REQUIRED ->
             stringResource(R.string.delete_stale_reanalysis_required)
+        DeletionOutcome.NO_SAFE_MEDIASTORE_ITEMS ->
+            stringResource(R.string.delete_no_safe_mediastore_items)
     }
     SafetyNotice(message)
+}
+
+@Composable
+private fun DeletionResolutionBanner(summary: DeletionResolutionSummary) {
+    val reasons = summary.unresolvedByStatus.entries.joinToString { (status, count) ->
+        "${status.name}: $count"
+    }
+    SafetyNotice(
+        stringResource(
+            R.string.delete_resolution_diagnostic,
+            summary.selectedCount,
+            summary.resolvedCount,
+            summary.unresolvedCount,
+            reasons,
+        )
+    )
 }
 
 @Composable

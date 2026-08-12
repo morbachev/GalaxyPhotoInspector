@@ -11,6 +11,7 @@ import com.morbee.galaxyphotoinspector.data.copy.PhotoCopyCoordinator
 import com.morbee.galaxyphotoinspector.data.copy.SafCopyDestinationStore
 import com.morbee.galaxyphotoinspector.data.deletion.PhotoDeletionCoordinator
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidPhotoContentAnalyzer
+import com.morbee.galaxyphotoinspector.data.move.CurrentPhotoMoveEligibilityVerifier
 import com.morbee.galaxyphotoinspector.data.metadata.AndroidMotionPhotoDiagnosticAnalyzer
 import com.morbee.galaxyphotoinspector.data.playback.MotionPhotoPlaybackCoordinator
 import com.morbee.galaxyphotoinspector.data.saf.SafFolderSelectionStore
@@ -38,13 +39,16 @@ class MainActivity : ComponentActivity() {
     private val motionPhotoPlaybackCoordinator by lazy {
         MotionPhotoPlaybackCoordinator(applicationContext)
     }
+    private val photoContentAnalyzer by lazy {
+        AndroidPhotoContentAnalyzer(contentResolver)
+    }
 
     private val galleryViewModel: GalleryViewModel by viewModels {
         val selectionStore = SafFolderSelectionStore(applicationContext)
         GalleryViewModel.Factory(
             analysisEngine = FolderAnalysisEngine(
                 photoTreeRepository = SafPhotoTreeRepository(contentResolver),
-                photoContentAnalyzer = AndroidPhotoContentAnalyzer(contentResolver),
+                photoContentAnalyzer = photoContentAnalyzer,
                 analysisCache = SQLiteAnalysisCache(applicationContext),
             ),
             folderSelectionStore = selectionStore,
@@ -55,6 +59,13 @@ class MainActivity : ComponentActivity() {
             currentDevice = DeviceIdentity(
                 manufacturer = Build.MANUFACTURER,
                 model = Build.MODEL,
+            ),
+            photoMoveEligibilityVerifier = CurrentPhotoMoveEligibilityVerifier(
+                analyzer = photoContentAnalyzer,
+                currentDevice = DeviceIdentity(
+                    manufacturer = Build.MANUFACTURER,
+                    model = Build.MODEL,
+                ),
             ),
         )
     }

@@ -30,6 +30,11 @@ class PhotoCopyPipelineTest {
             listOf("$SOURCE_TREE_ID/a.jpg"),
             result.successfulSourcePhotos.map { it.documentId },
         )
+        assertEquals(1, result.verifiedCopyReceipts.size)
+        assertEquals(
+            result.verifiedCopyReceipts.single().sourceSha256,
+            result.verifiedCopyReceipts.single().destinationSha256,
+        )
         assertArrayEquals(bytes, gateway.completedBytes.single())
         assertEquals(
             listOf(
