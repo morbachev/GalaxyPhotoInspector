@@ -23,7 +23,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - コピー前に対象件数・合計容量・コピー先を確認し、コピー中は進捗、成功・失敗・スキップ件数とキャンセル操作を表示する。
 - destinationの同名既存ファイルを上書きせず、`name_1.ext`、`name_2.ext` のような未使用名を作成する。
 - コピー前後にsourceのdocument ID、URI、表示名、MIME、サイズ、更新日時を再照合し、destinationのサイズとSHA-256がsource streamと一致した場合だけ成功とする。
-- 選択トレイの「検証して移動」はdirect filesystem moveではなく、固定した不変Move Planを `COPY → size/SHA-256 VERIFY → source再照合 → アプリ内確認 → MediaStore.createDeleteRequest → Android OS確認` の順に実行する。コピー検証に成功した原本だけを削除候補にし、失敗分は原本へ残す。
+- 選択トレイの「検証して移動」はdirect filesystem moveではなく、固定した不変Move Planを `現在分類の再評価 → COPY → size/SHA-256 VERIFY → source SHA-256再照合 → MediaStore row解決 → アプリ内確認 → MediaStore.createDeleteRequest → Android OS確認` の順に実行する。全条件を満たした原本だけを削除候補にし、失敗・未解決分はコピー済みでも原本へ残す。
 - 移動用コピー中にキャンセルした場合は原本削除へ進まない。OS削除確認をキャンセルした場合は、検証済みコピーと原本の両方を残して結果画面に明示する。移動計画やOS要求はprocess recreation後に自動再送しない。
 - ファイル名、サイズ、MIMEタイプ、更新日時を取得する。
 - EXIFから解像度、Make、Model、撮影日時を取得する。
@@ -51,7 +51,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - Motion Photo一覧、圧縮候補一覧、重複候補グループ詳細で、ユーザーが写真を1件ずつ削除対象として選択する。
 - 保存済みキャッシュ表示中は削除選択を無効にし、手動の「更新」で現在の写真を再解析した後だけ削除対象を選択できる。
 - 削除開始時に選択対象を不変スナップショットとして固定し、ファイル名と相対パスを含む対象一覧をアプリ内で再確認する。
-- 現在実体との全件一致を2回確認した後だけ、Android OS標準の `MediaStore.createDeleteRequest()` 確認画面を表示する。
+- 現在実体を準備時と要求直前の2回確認する。準備時に安全に解決できた項目だけを不変subsetとしてアプリ内確認へ表示し、その表示済みsubsetを要求直前に全件再検証できた場合だけ、Android OS標準の `MediaStore.createDeleteRequest()` 確認画面を表示する。未解決項目はOS要求へ含めず原本を残す。
 - OS側でユーザーが許可した場合だけ、選択した写真を削除し、その後に選択フォルダを再解析する。
 
 ## 現在できないこと
@@ -85,7 +85,7 @@ Galaxy S25 Ultraを主な検証端末とする、完全ローカル動作の写�
 - アプリ復帰、通知パネル表示、ホーム復帰、画面回転では全件再走査しない。
 - 手動の写真診断時だけ、対象Document URI、そこから変換できる同一MediaStore URI、対象の親ディレクトリ内の子要素を照会する。MediaStore collection全件走査や選択tree外探索は行わない。
 - コピー時もsourceは選択tree配下の各Document URIだけをREADで開く。destinationは別の `ACTION_OPEN_DOCUMENT_TREE` で選択したtree直下だけを一覧・新規作成・検証する。
-- sourceとdestinationはexactなExternalStorageProvider authority・tree URI・document ID・volumeを確認し、同一volumeでは `DocumentsContract.isChildDocument()` を双方向に問い合わせる。同一tree、source配下、destination配下、Provider error・判定不能はいずれもdestination一覧取得や新規作成より前にコピーを拒否する。document IDの`trim()`や`startsWith()`は安全境界に使用しない。
+- sourceとdestinationはexactなExternalStorageProvider authority・tree URI・document ID・volumeを確認し、同一volumeでは `DocumentsContract.isChildDocument()` を双方向に問い合わせる。双方がfalseでもそれだけで安全とはせず、segment-awareなexact document IDでも互いが祖先でないと証明できた場合だけDISJOINTとする。同一tree、source配下、destination配下、Provider error・判定不能はいずれもdestination一覧取得や新規作成より前にコピーを拒否する。
 
 SQLiteキャッシュにはドキュメントURI、ファイル名、相対パス、サイズ、更新日時、MIMEタイプ、EXIF結果、Motion Photo判定などだけを保存します。写真本体やサムネイルは保存しません。表示用Bitmapはプロセス内の24 MiB + 64 MiBのbounded LRUだけに存在し、アプリ終了時には失われます。バックアップと端末間転送はManifestとXMLの両方で無効化しています。
 
@@ -99,11 +99,13 @@ SQLiteキャッシュにはドキュメントURI、ファイル名、相対パ�
 
 キャンセル時は新しいコピーを開始せず、実行中streamもchunk境界で協調キャンセルします。正常完了済みコピーは残し、現在この実行が新規作成して追跡中の未完成destinationだけを `DocumentsContract.deleteDocument()` でcleanupします。既存destinationとsourceはcleanup対象になりません。provider拒否やプロセス強制終了でcleanupできなかったファイルは成功扱いせず、次回起動時に推測で自動削除もしません。
 
-移動は上記コピーpipelineをそのまま再利用します。`data/move/PhotoMoveModels.kt` はselection generationとコピー／削除snapshotを結び付けますが、ファイル変更APIを持ちません。コピー結果のうちサイズ・SHA-256検証済みのexact source snapshotだけを既存の削除transactionへ渡し、全件のcurrent identity照合に失敗した場合は原本削除を一括中止します。OS確認を許可しない限りsourceは変化しません。
+移動は上記コピーpipelineをそのまま再利用します。`data/move/PhotoMoveModels.kt` はselection generation、コピー時source SHA-256、destination SHA-256、削除snapshotを結び付けますが、ファイル変更APIを持ちません。Move開始前に対象内容を再解析し、特にMotion Moveは現在も`MOTION`である場合だけコピーします。コピー成功後とOS要求直前にsourceを再hashし、コピーreceiptと一致し、かつMediaStore rowを安全に解決できた項目だけを削除subsetへ入れます。OS確認を許可しない限りsourceは変化しません。
 
 明示削除ではSAFの削除APIを使用しません。削除開始時に、選択中の写真、選択世代、トークンを不変スナップショットとして固定します。準備開始からOS確認結果が返るまで、Checkbox、選択解除、フォルダ変更、更新、削除対象に影響するフィルター、カード・グループ・診断への遷移、Android標準Backをロックします。アプリ内確認を取り消す場合は、画面上の「キャンセル」を明示的に押します。OS確認画面でのBackはOS側のキャンセル結果として処理します。
 
-各Document URIについて、選択ツリー配下であること、document ID、URI、表示名、MIMEタイプ、サイズ、更新日時を現在のProviderへ照会します。さらに `MediaStore.getMediaUri()` で同じ実体のMediaStore URIへ変換し、個別のMediaStore行のID、volume、表示名、MIMEタイプ、サイズも照合します。アプリ内確認後、OS要求を作る直前に同じ全件確認をもう一度行います。1件でも消失・変更・取得不能・変換不能ならバッチ全体を中止し、部分的な削除要求や別方式へのフォールバックは行いません。
+各Document URIについて、選択ツリー配下であること、document ID、URI、表示名、MIMEタイプ、サイズ、更新日時を現在のProviderへ照会します。tree-scoped URIは同一document IDのcanonical Document URIへ正規化して公式MediaStore変換を試し、変換できない場合だけ、候補volume内をrelative path・表示名・サイズ・MIME・更新秒・取得可能な解像度の複合条件で照会します。名前だけの検索や曖昧な複数rowは採用しません。MediaStore ID、volume、更新秒、解像度、generationを取得可能な範囲で固定し、アプリ内確認後に同じsubsetをもう一度全件確認します。
+
+Deleteは方針Bです。準備時に`RESOLVED`となった項目だけでOS確認へ進み、`NOT_FOUND`、`AMBIGUOUS`、`PROVIDER_ERROR`、`STALE_METADATA`、`UNSUPPORTED_SOURCE`は件数と理由を表示して原本を残します。ただしアプリ内確認後の最終再検証では部分縮小せず、表示済みsubsetの1件でも変化した場合は要求全体を中止します。Moveでも同じresolverを使い、未解決項目は「コピー済み・原本保持」として扱います。
 
 全件の再確認結果、固定済みURI集合、選択トークン、選択世代が一致した場合に限り `MediaStore.createDeleteRequest()` を1回呼び、Android OSの確認画面を必ず経由します。OS確認中のURI集合はメモリ上で保持し、Activity再生成で古い準備処理を自動再送しません。プロセスが失われた場合は削除トランザクション自体を復元せず、キャッシュ表示から再解析・再選択を要求します。
 
@@ -168,7 +170,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 
 ## Release成果物
 
-- 現在のアプリ版は `versionName 2.2` / `versionCode 13`。
+- 現在のアプリ版は `versionName 2.2.1` / `versionCode 14`。
 - releaseビルドにはGit commit SHAを `BuildConfig.GIT_COMMIT_SHA` とリソースへ記録する。
 - releaseはAndroid debug鍵を使用せず、`$GRADLE_USER_HOME/galaxy-photo-inspector-signing.properties` が参照する専用鍵で署名する。
 - 署名設定が存在しない環境では `assembleRelease` を失敗させ、unsigned APKを最終成果物にしない。
@@ -202,7 +204,7 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - OS側で許可した場合、チェックした写真だけが削除され、未選択写真は変更されず、解析結果が更新されること。
 - MediaStore URIへ変換できないDocument URIが「安全なOS確認付き削除を利用できない」ものとして拒否されること。
 - アプリ再起動直後の保存済み結果では削除選択が無効で、「更新」後だけ選択できること。
-- 選択後に写真を別アプリで変更・削除した場合、バッチ全体が中止されて再解析を求められること。
+- 選択後、最初の解決前に写真を別アプリで変更・削除した項目は未解決としてOS要求から除外されること。アプリ内確認後に表示済みsubsetの1件でも変化した場合は要求全体が中止され、再解析を求められること。
 - 削除準備中からOS結果が返るまで、選択・フォルダ・更新・関連フィルターを変更できないこと。
 - サブ画面のHeaderに戻るボタンがなく、システムBack／gestureが「重複Viewer→重複詳細→重複一覧→概要」「Motion診断→Viewer→Motion一覧→概要」と戻り、概要からだけActivityを終了すること。
 - 削除transaction中は、システムBack/横スワイプ、カード、グループ、さらに表示、診断、診断コピーが無効であること。
@@ -216,6 +218,8 @@ Motion Photo診断画面の「診断テキストをコピー」をユーザー�
 - コピーをキャンセルした場合、完了済みコピーは残り、原本と既存destinationは変化せず、処理中の未完成ファイルが可能な範囲でcleanupされること。
 - コピー中の画面回転では同じViewModelの処理・進捗が継続し、プロセス再生成後は古いCopy Planが自動再送されないこと。
 - 選択トレイで3枚を「検証して移動」し、3枚のコピー検証成功時だけ3枚がOS削除確認へ出ること。部分失敗時は成功分だけが削除候補になり、失敗分の原本は残ること。
+- Moveのコピー完了後にsource内容だけを同じサイズ・更新日時の別内容へ置換した場合、source SHA-256不一致でその原本がOS削除確認へ入らないこと。
+- Delete / Moveで、canonical Document URI経由の直接解決件数、複合条件による解決件数、未解決理由がアプリ内確認または結果表示で確認できること。
 - 移動用コピー中のキャンセルでは原本削除確認へ進まないこと。OS削除確認のキャンセルではdestinationの検証済みコピーとsource原本が両方残り、その状態が結果画面に明示されること。
 - Motion一覧の移動対象は確定 `MOTION` だけで、`UNKNOWN` / `NOT_MOTION` やfilterで非表示の選択写真がMove Planへ混入しないこと。
 
