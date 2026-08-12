@@ -97,7 +97,6 @@
     <string name="no_candidates">該当する候補はありません。</string>
     <string name="no_automatic_changes_notice">写真の自動削除・自動コピーは行いません。コピーは明示選択した作業用フォルダへ新規ファイルとして作成し、原本の上書き・移動・変更は行いません。</string>
     <string name="delete_confirmation_title">選択した写真を削除しますか？</string>
-    <string name="delete_confirmation_count">削除対象: %1$,d件</string>
     <string name="delete_resolution_count">選択 %1$,d件中、OS安全削除対象 %2$,d件・未解決 %3$,d件</string>
     <string name="delete_unresolved_retained">未解決の写真はOS確認にも含めず、原本を残します。</string>
     <string name="delete_resolution_volume">MediaStore volume: %1$s</string>
