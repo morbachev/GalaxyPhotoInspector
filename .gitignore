@@ -13,3 +13,14 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Local development files (not for publication)
+/.idea/
+/.kotlin/
+**/build/
+*.apk
+*.aab
+*.jks
+*.keystore
+*signing.properties
+__MACOSX/
